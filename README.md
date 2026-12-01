@@ -31,6 +31,12 @@
 
 默认连接 `127.0.0.1:3306` 上的 `hospital_registration` 库。可用 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_USER` 和 `MYSQL_DATABASE` 覆盖默认配置。开发服务器默认只监听本机。
 
+## 第 1 周交接资料
+
+- [数据库字段与模块接口约定](docs/database-fields-and-module-contract.md)
+- [挂号流程验证记录](docs/week1-registration-verification.md)
+- [挂号流程冒烟测试脚本](scripts/smoke_registration.py)
+
 ## 数据库与挂号流程
 
 | 表 | 对应实体 | 主要约束 |
