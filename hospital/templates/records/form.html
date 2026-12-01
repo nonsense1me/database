@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}{{ '查看病历' if record else '录入病历' }} · 医院挂号系统{% endblock %}
+{% block content %}
+<div class="page-heading">
+    <h1>{{ '查看病历' if record else '录入病历' }}</h1>
+    <p>挂号单 #{{ registration.id }} · {{ registration.patient_name }} · {{ registration.department_name }} {{ registration.doctor_name }}</p>
+</div>
+
+{% for message in get_flashed_messages() %}
+    <p class="notice notice-success" role="status">{{ message }}</p>
+{% endfor %}
+{% if error %}
+    <p class="notice notice-error" role="alert">{{ error }}</p>
+{% endif %}
+
+<div class="record-layout">
+    <section class="panel" aria-labelledby="context-heading">
+        <div class="panel-header">
+            <h2 id="context-heading">挂号信息</h2>
+            <dl class="booking-summary">
+                <div><dt>挂号单号</dt><dd>{{ registration.id }}</dd></div>
+                <div><dt>患者</dt><dd>{{ registration.patient_name }}（{{ registration.identity_number }}）</dd></div>
+                <div><dt>科室</dt><dd>{{ registration.department_name }}</dd></div>
+                <div><dt>医生</dt><dd>{{ registration.doctor_name }}<span class="muted"> {{ registration.title }}</span></dd></div>
+                <div><dt>出诊日期</dt><dd>{{ registration.visit_date.isoformat() }}</dd></div>
+                <div><dt>挂号时间</dt><dd>{{ registration.registered_at.strftime('%Y-%m-%d %H:%M:%S') }}</dd></div>
+                <div>
+                    <dt>挂号状态</dt>
+                    <dd>
+                        {% if registration.status == 'completed' %}
+                            <span class="badge badge-done">已完成</span>
+                        {% else %}
+                            <span class="badge badge-open">已挂号</span>
+                        {% endif %}
+                    </dd>
+                </div>
+            </dl>
+        </div>
+    </section>
+
+    <section class="panel" aria-labelledby="record-heading">
+        {% if record %}
+            <div class="panel-header">
+                <h2 id="record-heading">病历内容</h2>
+                <p class="muted">病历编号 {{ record.id }}；一条挂号单只对应一份病历。</p>
+            </div>
+            <div class="record-body">
+                <h3>诊断结果</h3>
+                <p class="record-text">{{ record.diagnosis }}</p>
+                <h3>处方</h3>
+                <p class="record-text">{{ record.prescription }}</p>
+            </div>
+            <div class="record-actions">
+                <a class="button button-secondary" href="{{ url_for('records.list_records') }}">返回病历管理</a>
+                <a class="button button-secondary" href="{{ url_for('index') }}">返回挂号页</a>
+            </div>
+        {% else %}
+            <div class="panel-header">
+                <h2 id="record-heading">填写病历</h2>
+                <p class="muted">保存后该挂号单状态会变为"已完成"，不能再重复录入。</p>
+            </div>
+            <form class="record-form" method="post"
+                  action="{{ url_for('records.record_for_registration', registration_id=registration.id) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <div class="field">
+                    <label for="diagnosis">诊断结果<span class="required" aria-hidden="true">*</span></label>
+                    <textarea id="diagnosis" name="diagnosis" rows="5" maxlength="{{ max_length }}" required
+                              placeholder="例如：急性支气管炎">{{ values.diagnosis }}</textarea>
+                    {% if errors.diagnosis %}
+                        <p class="field-error" role="alert">{{ errors.diagnosis }}</p>
+                    {% endif %}
+                    <p class="field-hint">必填，最多 {{ max_length }} 字。</p>
+                </div>
+                <div class="field">
+                    <label for="prescription">处方<span class="required" aria-hidden="true">*</span></label>
+                    <textarea id="prescription" name="prescription" rows="6" maxlength="{{ max_length }}" required
+                              placeholder="例如：阿莫西林胶囊 0.5g，每日三次，口服，共 5 天">{{ values.prescription }}</textarea>
+                    {% if errors.prescription %}
+                        <p class="field-error" role="alert">{{ errors.prescription }}</p>
+                    {% endif %}
+                    <p class="field-hint">必填，最多 {{ max_length }} 字。</p>
+                </div>
+                <button class="button button-primary" type="submit">保存病历</button>
+            </form>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

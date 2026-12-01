@@ -93,3 +93,64 @@ select {
     .panel-header, .booking-panel { padding: 16px; }
     .schedule-row { padding-inline: 16px; gap: 6px; }
 }
+
+/* ---------- 病历模块（小何）：导航、表格、表单、病历正文 ---------- */
+
+.site-nav { display: flex; gap: 20px; margin-left: auto; }
+.site-nav a { padding-block: 6px; color: var(--muted); font-weight: 650; text-decoration: none; border-bottom: 2px solid transparent; }
+.site-nav a:hover { color: var(--accent); }
+.site-nav a[aria-current="page"] { color: var(--accent); border-bottom-color: var(--accent); }
+
+.records-stack { display: grid; gap: 20px; }
+.record-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 20px; align-items: start; }
+
+.table-wrap { overflow-x: auto; border-radius: 0 0 11px 11px; }
+.data-table { width: 100%; border-collapse: collapse; font-size: .9375rem; }
+.data-table th, .data-table td { padding: 10px 14px; text-align: left; vertical-align: top; border-top: 1px solid var(--border); }
+.data-table thead th { color: var(--muted); font-size: .8125rem; font-weight: 700; background: #f7fafb; white-space: nowrap; }
+.data-table tbody tr:hover { background: #f6fbf9; }
+.cell-id { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cell-text { max-width: 220px; color: var(--muted); }
+.cell-action { text-align: right; white-space: nowrap; }
+.table-note { padding: 10px 22px 18px; color: var(--muted); font-size: .8125rem; }
+
+.badge { display: inline-block; padding: 2px 8px; font-size: .75rem; font-weight: 700; border: 1px solid; border-radius: 999px; }
+.badge-open { color: #7a4a12; background: #fdf3e3; border-color: #e5c79a; }
+.badge-done { color: #164f3c; background: #e7f5ee; border-color: #9cc5b4; }
+
+input[type="text"], input[type="number"], textarea {
+    width: 100%;
+    margin-top: 6px;
+    padding: 9px 10px;
+    color: #182b34;
+    font: inherit;
+    border: 1px solid #aabdc4;
+    border-radius: 8px;
+    background: #fff;
+}
+textarea { min-height: 96px; resize: vertical; line-height: 1.5; }
+
+.record-form { padding: 0 22px 22px; }
+.field { margin-top: 16px; }
+.required { margin-left: 3px; color: #b3261e; }
+.field-error { margin-top: 6px; color: #852e2c; font-size: .875rem; }
+.field-hint { margin-top: 6px; color: var(--muted); font-size: .8125rem; }
+
+.record-body { padding: 0 22px 18px; }
+.record-body h3 { margin: 18px 0 6px; color: var(--muted); font-size: .9375rem; }
+.record-text { padding: 12px 14px; background: #f7fafb; border: 1px solid var(--border); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.record-actions, .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.record-actions { padding: 0 22px 22px; }
+.actions { margin-top: 18px; }
+
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+@media (max-width: 860px) {
+    .record-layout { grid-template-columns: 1fr; }
+}
+@media (max-width: 760px) {
+    .masthead-inner { flex-wrap: wrap; gap: 8px; padding-block: 10px; }
+    .site-nav { margin-left: 0; width: 100%; }
+    .data-table th, .data-table td { padding: 8px 10px; }
+    .record-form, .record-body, .record-actions { padding-inline: 16px; }
+}

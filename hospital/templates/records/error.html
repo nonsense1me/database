@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}病历操作未完成 · 医院挂号系统{% endblock %}
+{% block content %}
+<section class="panel booking-panel">
+    <h1>暂时无法继续</h1>
+    <p>{{ message }}</p>
+    <div class="actions">
+        <a class="button button-secondary" href="{{ url_for('records.list_records') }}">返回病历管理</a>
+        {% if back_to_detail %}
+            <a class="button button-secondary"
+               href="{{ url_for('records.record_for_registration', registration_id=back_to_detail) }}">返回该挂号单</a>
+        {% endif %}
+        <a class="button button-secondary" href="{{ url_for('index') }}">返回挂号页</a>
+    </div>
+</section>
+{% endblock %}

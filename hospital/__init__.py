@@ -5,7 +5,7 @@ import mysql.connector
 from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
 from mysql.connector import errorcode
 
-from . import db
+from . import db, records
 
 
 def create_app():
@@ -22,6 +22,7 @@ def create_app():
     )
     app.teardown_appcontext(db.close_db)
     app.cli.add_command(db.init_db_command)
+    app.register_blueprint(records.bp)
 
     @app.get("/")
     def index():
