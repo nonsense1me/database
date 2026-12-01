@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-heading">
+    <h1>预约挂号</h1>
+    <p>选择出诊排班和就诊患者，即可提交预约。</p>
+</div>
+
+{% for message in get_flashed_messages() %}
+    <p class="notice notice-success" role="status">{{ message }}</p>
+{% endfor %}
+{% if error %}
+    <p class="notice notice-error" role="alert">{{ error }}</p>
+{% endif %}
+
+<div class="booking-layout">
+    <section class="panel" aria-labelledby="schedule-heading">
+        <div class="panel-header">
+            <h2 id="schedule-heading">出诊排班</h2>
+            <form class="filters" method="get" action="{{ url_for('index') }}">
+                <label for="department">科室
+                    <select id="department" name="department">
+                        <option value="">全部科室</option>
+                        {% for department in departments %}
+                            <option value="{{ department.id }}" {% if department.id == department_id %}selected{% endif %}>{{ department.name }}</option>
+                        {% endfor %}
+                    </select>
+                </label>
+                <label for="doctor">医生
+                    <select id="doctor" name="doctor">
+                        <option value="">全部医生</option>
+                        {% for doctor in doctors %}
+                            <option value="{{ doctor.id }}" {% if doctor.id == doctor_id %}selected{% endif %}>{{ doctor.name }}</option>
+                        {% endfor %}
+                    </select>
+                </label>
+                <button class="button button-secondary" type="submit">筛选</button>
+            </form>
+        </div>
+
+        {% if schedules %}
+            <ul class="schedule-list">
+                {% for slot in schedules %}
+                    {% set is_selected = selected_schedule and slot.id == selected_schedule.id %}
+                    <li class="schedule-row{% if is_selected %} schedule-selected{% endif %}">
+                        <div>
+                            <div class="doctor">{{ slot.doctor_name }} <span>{{ slot.title }}</span></div>
+                            <div class="slot-meta">
+                                <span>{{ slot.department_name }}</span>
+                                <time datetime="{{ slot.visit_date.isoformat() }}">{{ slot.visit_date.isoformat() }}</time>
+                            </div>
+                        </div>
+                        {% if slot.remaining_slots > 0 %}
+                            <span class="availability">余 {{ slot.remaining_slots }} 号</span>
+                            {% if is_selected %}
+                                <span class="selected-label">已选择</span>
+                            {% else %}
+                                <a class="button button-secondary button-small"
+                                   aria-label="选择{{ slot.doctor_name }} {{ slot.visit_date.isoformat() }}的排班"
+                                   href="{{ url_for('index', department=department_id, doctor=doctor_id, schedule=slot.id) }}#booking-heading">选择</a>
+                            {% endif %}
+                        {% else %}
+                            <span class="availability sold-out">已约满</span>
+                            <span></span>
+                        {% endif %}
+                    </li>
+                {% endfor %}
+            </ul>
+        {% else %}
+            <p class="empty">当前条件下没有出诊排班。</p>
+        {% endif %}
+    </section>
+
+    <section class="panel booking-panel" aria-labelledby="booking-heading">
+        <h2 id="booking-heading">确认挂号</h2>
+        {% if selected_schedule %}
+            <dl class="booking-summary">
+                <div><dt>科室</dt><dd>{{ selected_schedule.department_name }}</dd></div>
+                <div><dt>医生</dt><dd>{{ selected_schedule.doctor_name }}</dd></div>
+                <div><dt>出诊日期</dt><dd>{{ selected_schedule.visit_date.isoformat() }}</dd></div>
+            </dl>
+            {% if selected_schedule.remaining_slots == 0 %}
+                <p class="muted">这个排班已约满，请选择其他排班。</p>
+            {% elif patients %}
+                <form method="post" action="{{ url_for('register') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="schedule" value="{{ selected_schedule.id }}">
+                    <input type="hidden" name="department" value="{{ department_id or '' }}">
+                    <input type="hidden" name="doctor" value="{{ doctor_id or '' }}">
+                    <label for="patient_id">就诊患者
+                        <select id="patient_id" name="patient_id" required>
+                            <option value="">请选择患者</option>
+                            {% for patient in patients %}
+                                <option value="{{ patient.id }}" {% if patient.id == selected_patient_id %}selected{% endif %}>{{ patient.name }}（编号 {{ patient.id }}）</option>
+                            {% endfor %}
+                        </select>
+                    </label>
+                    <button class="button button-primary" type="submit">提交挂号</button>
+                </form>
+            {% else %}
+                <p class="muted">数据库里还没有可选患者。</p>
+            {% endif %}
+        {% else %}
+            <p class="muted">请先选择一个有剩余号源的排班。</p>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

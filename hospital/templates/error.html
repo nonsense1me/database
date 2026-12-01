@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}挂号暂不可用 · 医院挂号系统{% endblock %}
+{% block content %}
+<section class="panel booking-panel">
+    <h1>暂时无法继续</h1>
+    <p>{{ message }}</p>
+    <a class="button button-secondary" href="{{ url_for('index') }}">返回挂号页</a>
+</section>
+{% endblock %}
