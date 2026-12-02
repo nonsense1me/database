@@ -60,7 +60,9 @@
 - 诊断结果和处方必填，各最多 2000 字，去掉首尾空白后为空按未填写处理。
 - 并发演示：同一张挂号单用两个浏览器窗口同时提交，只有一个成功，另一个提示"已录入过病历"。
 
-字段与接口约定见 [病历模块字段确认与接口设计](docs/medical-record-module-design.md)，用例见 [测试用例清单](docs/test-cases.md)。
+字段与接口约定见 [病历模块字段确认与接口设计](docs/medical-record-module-design.md)，用例见 [测试用例清单](docs/test-cases.md)；
+测试结果见 [测试报告](docs/test-report.docx)（10 页，含统计与截图）、[自动化执行日志](docs/test-execution-log.md) 和 [缺陷跟踪表](docs/defects.md)；
+答辩演示步骤见 [演示脚本](docs/demo-script.md)。
 
 ## 自动化测试
 
