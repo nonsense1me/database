@@ -2,10 +2,12 @@ import os
 import secrets
 
 import mysql.connector
-from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
+from flask import Flask, flash, redirect, render_template, request, url_for
 from mysql.connector import errorcode
 
 from . import db
+from .forms import csrf_token, require_csrf
+from .patients import patients_blueprint
 
 
 def create_app():
@@ -22,6 +24,7 @@ def create_app():
     )
     app.teardown_appcontext(db.close_db)
     app.cli.add_command(db.init_db_command)
+    app.register_blueprint(patients_blueprint)
 
     @app.get("/")
     def index():
@@ -29,13 +32,8 @@ def create_app():
 
     @app.post("/registrations")
     def register():
+        require_csrf("挂号表单已失效，请刷新页面后重试。")
         form = request.form
-        expected_token = session.get("csrf_token")
-        submitted_token = form.get("csrf_token", "")
-        if not expected_token or not secrets.compare_digest(
-            expected_token.encode("ascii"), submitted_token.encode("utf-8")
-        ):
-            abort(403, "挂号表单已失效，请刷新页面后重试。")
 
         patient_id = read_id(form, "patient_id")
         schedule_id = read_id(form, "schedule")
@@ -104,8 +102,6 @@ def render_booking_page(values, *, error=None):
     patients = []
     if selected_schedule and selected_schedule["remaining_slots"] > 0:
         patients = db.fetch_all("SELECT id, name FROM patients ORDER BY id")
-    if "csrf_token" not in session:
-        session["csrf_token"] = secrets.token_urlsafe()
     return render_template(
         "index.html",
         departments=departments,
@@ -116,6 +112,6 @@ def render_booking_page(values, *, error=None):
         selected_schedule=selected_schedule,
         patients=patients,
         selected_patient_id=read_id(values, "patient_id"),
-        csrf_token=session["csrf_token"],
+        csrf_token=csrf_token(),
         error=error,
     )

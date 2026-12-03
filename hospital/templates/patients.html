@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}患者管理 · 医院挂号系统{% endblock %}
+{% block content %}
+<div class="page-heading">
+    <h1>患者管理</h1>
+</div>
+
+{% for message in get_flashed_messages() %}
+    <p class="notice notice-success" role="status">{{ message }}</p>
+{% endfor %}
+{% if error %}
+    <p class="notice notice-error" role="alert">{{ error }}</p>
+{% endif %}
+
+<div class="booking-layout">
+    <section class="panel" aria-labelledby="directory-heading">
+        <div class="panel-header">
+            <h2 id="directory-heading">查询患者</h2>
+            <form class="patient-search" method="get" action="{{ url_for('patients.directory') }}">
+                <label for="q">患者姓名
+                    <input class="text-field" type="search" id="q" name="q" value="{{ query }}">
+                </label>
+                <button class="button button-secondary" type="submit">查询</button>
+            </form>
+        </div>
+        {% if patients %}
+            <table class="patient-table" aria-labelledby="directory-heading">
+                <thead>
+                    <tr>
+                        <th scope="col">编号</th>
+                        <th scope="col">姓名</th>
+                        <th scope="col">证件号</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for patient in patients %}
+                        <tr>
+                            <td>{{ patient.id }}</td>
+                            <td>{{ patient.name }}</td>
+                            <td>{{ patient.masked_identity_number }}</td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        {% else %}
+            <p class="empty">没有找到匹配的患者。</p>
+        {% endif %}
+    </section>
+
+    <section class="panel booking-panel" aria-labelledby="create-patient-heading">
+        <h2 id="create-patient-heading">新增患者</h2>
+        <form class="patient-form" method="post" action="{{ url_for('patients.create') }}" autocomplete="off">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label for="name">姓名
+                <input class="text-field" type="text" id="name" name="name" maxlength="60" value="{{ name }}" required>
+            </label>
+            <label for="identity_number">证件号
+                <input class="text-field" type="text" id="identity_number" name="identity_number"
+                       maxlength="18" aria-describedby="demo-id-note" spellcheck="false" required>
+            </label>
+            <p class="muted" id="demo-id-note">课堂演示请使用 DEMO 加 14 位数字的模拟号码。</p>
+            <button class="button button-primary" type="submit">保存患者</button>
+        </form>
+    </section>
+</div>
+{% endblock %}
