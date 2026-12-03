@@ -13,6 +13,10 @@
                 <span class="brand-mark" aria-hidden="true">+</span>
                 <span>医院挂号系统</span>
             </a>
+            <nav aria-label="主导航">
+                <a href="{{ url_for('patients.directory') }}"
+                   {% if request.blueprint == 'patients' %}aria-current="page"{% endif %}>患者管理</a>
+            </nav>
         </div>
     </header>
     <main class="shell main-content">

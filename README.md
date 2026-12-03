@@ -1,6 +1,6 @@
 # 医院挂号系统
 
-数据库课程项目，使用 Flask、MySQL 和 InnoDB。当前版本可按科室和医生筛选排班、选择已有的模拟患者、提交挂号并查看挂号单号和更新后的余号。患者资料维护、手工排班和病历录入界面属于后续模块。
+数据库课程项目，使用 Flask、MySQL 和 InnoDB。可按科室和医生筛选排班、选择模拟患者并挂号，也可在患者管理页新增和按姓名查询模拟患者。患者编辑与删除、手工排班和病历录入界面属于后续模块。
 
 ## 本地启动
 
@@ -28,6 +28,7 @@
    macOS/Linux 可使用 `python3 -m venv .venv` 和 `.venv/bin/python`，在 Bash 中通过 `read -rsp 'MySQL password: ' MYSQL_PASSWORD` 和 `export MYSQL_PASSWORD` 设置密码。
 
 3. 打开 [本地挂号页](http://127.0.0.1:5000)。任选一个有号的排班和一个模拟患者，提交后页面会显示挂号单号，余号减 1。
+4. 打开导航中的「患者管理」，可以查询姓名或新增演示档案。证件号可使用 `DEMO` 加 14 位数字，例如 `DEMO00000000000004`。返回挂号页并选择排班，即可选中新建的患者。
 
 默认连接 `127.0.0.1:3306` 上的 `hospital_registration` 库。可用 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_USER` 和 `MYSQL_DATABASE` 覆盖默认配置。开发服务器默认只监听本机。
 
