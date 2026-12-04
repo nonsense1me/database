@@ -5,7 +5,7 @@ import mysql.connector
 from flask import Flask, flash, redirect, render_template, request, url_for
 from mysql.connector import errorcode
 
-from . import db
+from . import db, records
 from .forms import csrf_token, require_csrf
 from .patients import patients_blueprint
 
@@ -25,6 +25,7 @@ def create_app():
     app.teardown_appcontext(db.close_db)
     app.cli.add_command(db.init_db_command)
     app.register_blueprint(patients_blueprint)
+    app.register_blueprint(records.bp)
 
     @app.get("/")
     def index():

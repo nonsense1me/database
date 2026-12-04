@@ -7,10 +7,24 @@ from flask.cli import with_appcontext
 
 
 SQL_DIRECTORY = Path(__file__).resolve().parent.parent / "sql"
+MASKED_PATIENT_IDENTITY = """
+    CASE WHEN CHAR_LENGTH(p.identity_number) = 18
+        THEN CONCAT('**************', RIGHT(p.identity_number, 4))
+        ELSE '******************'
+    END AS masked_identity_number
+"""
 
 
 class ScheduleUnavailable(Exception):
     """The selected schedule has no bookable slots."""
+
+
+class RegistrationNotFound(Exception):
+    """The registration id does not exist."""
+
+
+class DuplicateMedicalRecord(Exception):
+    """The registration already has a medical record."""
 
 
 def get_db():
@@ -34,6 +48,18 @@ def fetch_all(sql, parameters=()):
     with get_db().cursor(dictionary=True) as cursor:
         cursor.execute(sql, parameters)
         return cursor.fetchall()
+
+
+def list_patients(query):
+    return fetch_all(
+        f"""
+        SELECT p.id, p.name, {MASKED_PATIENT_IDENTITY}
+        FROM patients AS p
+        WHERE LOCATE(%s, p.name) > 0 OR %s = ''
+        ORDER BY p.id
+        """,
+        (query, query),
+    )
 
 
 def list_schedules(department_id, doctor_id):
@@ -80,6 +106,150 @@ def create_registration(patient_id, schedule_id):
         connection.rollback()
         raise
     return registration_id
+
+
+REGISTRATION_COLUMNS = f"""
+    r.id, r.registered_at, r.status,
+    p.id AS patient_id, p.name AS patient_name, {MASKED_PATIENT_IDENTITY},
+    s.id AS schedule_id, s.visit_date,
+    doc.id AS doctor_id, doc.name AS doctor_name, doc.title,
+    dept.id AS department_id, dept.name AS department_name
+"""
+
+REGISTRATION_JOINS = """
+    FROM registrations AS r
+    JOIN patients AS p ON p.id = r.patient_id
+    JOIN schedules AS s ON s.id = r.schedule_id
+    JOIN doctors AS doc ON doc.id = s.doctor_id
+    JOIN departments AS dept ON dept.id = doc.department_id
+"""
+
+MEDICAL_RECORD_COLUMNS = """
+    m.id, m.diagnosis, m.prescription, m.registration_id,
+    r.registered_at, r.status,
+    p.name AS patient_name,
+    s.visit_date,
+    doc.name AS doctor_name, doc.title,
+    dept.name AS department_name
+"""
+
+
+def get_registration(registration_id):
+    """Registration detail with its patient, schedule, doctor and department."""
+    rows = fetch_all(
+        "SELECT" + REGISTRATION_COLUMNS + REGISTRATION_JOINS + "WHERE r.id = %s",
+        (registration_id,),
+    )
+    return rows[0] if rows else None
+
+
+def get_medical_record(registration_id):
+    rows = fetch_all(
+        """
+        SELECT id, diagnosis, prescription, registration_id
+        FROM medical_records
+        WHERE registration_id = %s
+        """,
+        (registration_id,),
+    )
+    return rows[0] if rows else None
+
+
+def list_medical_records(registration_id=None, patient_name=None, limit=100):
+    """Medical records joined with their registration context, newest first.
+
+    The patient name filter uses INSTR so '%' and '_' match literally instead of
+    acting as LIKE wildcards.
+    """
+    return fetch_all(
+        "SELECT"
+        + MEDICAL_RECORD_COLUMNS
+        + """
+        FROM medical_records AS m
+        JOIN registrations AS r ON r.id = m.registration_id
+        JOIN patients AS p ON p.id = r.patient_id
+        JOIN schedules AS s ON s.id = r.schedule_id
+        JOIN doctors AS doc ON doc.id = s.doctor_id
+        JOIN departments AS dept ON dept.id = doc.department_id
+        WHERE (%s IS NULL OR m.registration_id = %s)
+          AND (%s IS NULL OR INSTR(p.name, %s) > 0)
+        ORDER BY m.id DESC
+        LIMIT %s
+        """,
+        (registration_id, registration_id, patient_name, patient_name, limit),
+    )
+
+
+def list_registrations_without_record(limit=20):
+    """Registrations that still need a medical record, plus the unpaged total."""
+    rows = fetch_all(
+        "SELECT"
+        + REGISTRATION_COLUMNS
+        + REGISTRATION_JOINS
+        + """
+        WHERE NOT EXISTS (
+            SELECT 1 FROM medical_records AS m WHERE m.registration_id = r.id
+        )
+        ORDER BY s.visit_date DESC, r.id DESC
+        LIMIT %s
+        """,
+        (limit,),
+    )
+    totals = fetch_all(
+        """
+        SELECT COUNT(*) AS total
+        FROM registrations AS r
+        WHERE NOT EXISTS (
+            SELECT 1 FROM medical_records AS m WHERE m.registration_id = r.id
+        )
+        """
+    )
+    return rows, totals[0]["total"]
+
+
+def create_medical_record(registration_id, diagnosis, prescription):
+    """Insert the medical record and close the registration in one transaction.
+
+    The registration row is locked before the duplicate check, so two concurrent
+    submissions serialise here and the second one raises DuplicateMedicalRecord
+    instead of surfacing a raw unique-key error.
+    """
+    connection = get_db()
+    connection.start_transaction()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT id FROM registrations WHERE id = %s FOR UPDATE",
+                (registration_id,),
+            )
+            if cursor.fetchone() is None:
+                raise RegistrationNotFound
+
+            cursor.execute(
+                "SELECT id FROM medical_records WHERE registration_id = %s",
+                (registration_id,),
+            )
+            if cursor.fetchone() is not None:
+                raise DuplicateMedicalRecord
+
+            cursor.execute(
+                """
+                INSERT INTO medical_records (diagnosis, prescription, registration_id)
+                VALUES (%s, %s, %s)
+                """,
+                (diagnosis, prescription, registration_id),
+            )
+            record_id = cursor.lastrowid
+
+            cursor.execute(
+                "UPDATE registrations SET status = 'completed' WHERE id = %s",
+                (registration_id,),
+            )
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    return record_id
 
 
 @click.command("init-db")

@@ -1,6 +1,6 @@
 # 医院挂号系统
 
-数据库课程项目，使用 Flask、MySQL 和 InnoDB。可按科室和医生筛选排班、选择模拟患者并挂号，也可在患者管理页新增和按姓名查询模拟患者。患者编辑与删除、手工排班和病历录入界面属于后续模块。
+数据库课程项目，使用 Flask、MySQL 和 InnoDB。系统支持新增和按姓名查询模拟患者、按科室和医生筛选排班并挂号，以及按挂号单录入、查看和查询病历。每条挂号最多关联一份病历。患者列表和病历详情均对证件号脱敏。患者编辑与删除、手工排班属于后续模块。
 
 ## 本地启动
 
@@ -46,3 +46,53 @@
 - [建表脚本](sql/schema.sql)声明主键、外键、唯一约束和索引。[初始化脚本](sql/seed.sql)为项目专用数据库提供全量模拟数据，包括相对导入日期生成的排班，以及一条已完成的挂号和对应病历。重复导入时会保留已有排班的余号。
 - 提交挂号时，应用在同一个事务中执行条件更新和挂号插入。更新只匹配日期有效且余号大于 0 的排班，由 InnoDB 串行处理同一排班上的并发写入。插入失败时回滚扣减。
 - 演示最后一个号时，可选择次日陈宁的排班。若还剩 1 号，可用两个浏览器窗口分别选不同患者并提交，最终只会新增一条挂号记录，余号为 0。
+
+## 病历录入与查询
+
+顶栏的「病历管理」进入病历模块，页面分两部分：
+
+- **待录入病历的挂号**：列出还没有病历的挂号，点「录入病历」进入该挂号单的病历页，填写诊断结果和处方后保存。
+- **病历查询**：可按挂号单号精确查询，或按患者姓名做部分匹配。
+
+规则：
+
+- 一条挂号最多一份病历，由 `medical_records.registration_id` 的唯一约束保证；重复录入返回 409，不会覆盖已有病历。
+- 保存病历的同一事务中把 `registrations.status` 置为 `completed`，因此"有病历"等同于"已就诊"。
+- 诊断结果和处方必填，各最多 2000 字，去掉首尾空白后为空按未填写处理。
+- 并发演示：同一张挂号单用两个浏览器窗口同时提交，只有一个成功，另一个提示"已录入过病历"。
+
+字段与接口约定见 [病历模块字段确认与接口设计](docs/medical-record-module-design.md)，用例见 [测试用例清单](docs/test-cases.md)；
+测试结果见 [测试报告](docs/test-report.docx)（10 页，含统计与截图）、[自动化执行日志](docs/test-execution-log.md) 和 [缺陷跟踪表](docs/defects.md)；
+答辩演示步骤见 [演示脚本](docs/demo-script.md)。
+
+## 自动化测试
+
+测试需要 MySQL，并使用独立的测试库，不会改动演示数据：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+
+$env:MYSQL_HOST = "127.0.0.1"
+$env:MYSQL_PORT = "3306"
+$env:MYSQL_USER = "hospital_app"
+$env:MYSQL_PASSWORD = "你的密码"
+# 可选，默认 hospital_registration_test
+$env:TEST_MYSQL_DATABASE = "hospital_registration_test"
+
+.\.venv\Scripts\python.exe -m pytest -v
+```
+
+测试账号在测试库上需要比应用本身多一条 `DELETE` 权限（用例会清空测试库再插入固定数据）：
+
+```sql
+CREATE DATABASE IF NOT EXISTS hospital_registration_test CHARACTER SET utf8mb4;
+GRANT CREATE, REFERENCES, SELECT, INSERT, UPDATE, DELETE ON hospital_registration_test.*
+    TO 'hospital_app'@'127.0.0.1';
+```
+
+端到端冒烟脚本会通过真实表单走一遍"挂号 → 录入病历 → 重复录入被拒"，需要先启动应用并导入模拟数据：
+
+```powershell
+$env:BASE_URL = "http://127.0.0.1:5000"
+.\.venv\Scripts\python.exe scripts\smoke_medical_record.py
+```

@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% block title %}病历管理 · 医院挂号系统{% endblock %}
+{% block content %}
+<div class="page-heading">
+    <h1>病历管理</h1>
+    <p>按挂号单录入诊断结果与处方；一条挂号单最多一份病历，保存后挂号状态变为"已完成"。</p>
+</div>
+
+{% for message in get_flashed_messages() %}
+    <p class="notice notice-success" role="status">{{ message }}</p>
+{% endfor %}
+
+<div class="records-stack">
+    <section class="panel" aria-labelledby="pending-heading">
+        <div class="panel-header">
+            <h2 id="pending-heading">待录入病历的挂号</h2>
+            <p class="muted">
+                共 {{ pending_total }} 条待录入，按出诊日期倒序显示最近 20 条。
+            </p>
+        </div>
+        {% if pending %}
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th scope="col">挂号单号</th>
+                            <th scope="col">患者</th>
+                            <th scope="col">科室</th>
+                            <th scope="col">医生</th>
+                            <th scope="col">出诊日期</th>
+                            <th scope="col">状态</th>
+                            <th scope="col"><span class="visually-hidden">操作</span></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for item in pending %}
+                            <tr>
+                                <td class="cell-id">{{ item.id }}</td>
+                                <td>{{ item.patient_name }}</td>
+                                <td>{{ item.department_name }}</td>
+                                <td>{{ item.doctor_name }}</td>
+                                <td><time datetime="{{ item.visit_date.isoformat() }}">{{ item.visit_date.isoformat() }}</time></td>
+                                <td>
+                                    {% if item.status == 'completed' %}
+                                        <span class="badge badge-done">已完成</span>
+                                    {% else %}
+                                        <span class="badge badge-open">已挂号</span>
+                                    {% endif %}
+                                </td>
+                                <td class="cell-action">
+                                    <a class="button button-secondary button-small"
+                                       href="{{ url_for('records.record_for_registration', registration_id=item.id) }}">录入病历</a>
+                                </td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="empty">目前没有待录入病历的挂号。</p>
+        {% endif %}
+    </section>
+
+    <section class="panel" aria-labelledby="search-heading">
+        <div class="panel-header">
+            <h2 id="search-heading">病历查询</h2>
+            <form class="filters" method="get" action="{{ url_for('records.list_records') }}">
+                <label for="registration">挂号单号
+                    <input id="registration" name="registration" type="number" min="1" step="1"
+                           inputmode="numeric" placeholder="例如 12"
+                           value="{{ registration_id if registration_id else '' }}">
+                </label>
+                <label for="patient">患者姓名
+                    <input id="patient" name="patient" type="text" maxlength="60"
+                           placeholder="支持部分匹配" value="{{ patient_name }}">
+                </label>
+                <button class="button button-secondary" type="submit">查询</button>
+            </form>
+        </div>
+
+        {% if records %}
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th scope="col">病历编号</th>
+                            <th scope="col">挂号单号</th>
+                            <th scope="col">患者</th>
+                            <th scope="col">科室</th>
+                            <th scope="col">医生</th>
+                            <th scope="col">出诊日期</th>
+                            <th scope="col">诊断结果</th>
+                            <th scope="col"><span class="visually-hidden">操作</span></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for record in records %}
+                            <tr>
+                                <td class="cell-id">{{ record.id }}</td>
+                                <td class="cell-id">{{ record.registration_id }}</td>
+                                <td>{{ record.patient_name }}</td>
+                                <td>{{ record.department_name }}</td>
+                                <td>{{ record.doctor_name }}</td>
+                                <td><time datetime="{{ record.visit_date.isoformat() }}">{{ record.visit_date.isoformat() }}</time></td>
+                                <td class="cell-text">{{ record.diagnosis|truncate(24, True, '…') }}</td>
+                                <td class="cell-action">
+                                    <a class="button button-secondary button-small"
+                                       href="{{ url_for('records.record_for_registration', registration_id=record.registration_id) }}">查看</a>
+                                </td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <p class="table-note">最多显示最近 100 条；可用上方的单号或姓名缩小范围。</p>
+        {% else %}
+            <p class="empty">没有符合条件的病历。</p>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

@@ -12,21 +12,9 @@ IDENTITY_FORMAT = re.compile(r"(?:[0-9]{17}[0-9X]|DEMO[0-9]{14})")
 
 
 def render_directory(query="", *, name="", error=None):
-    patients = db.fetch_all(
-        """
-        SELECT id, name,
-               CONCAT('**************',
-                      IF(CHAR_LENGTH(identity_number) = 18, RIGHT(identity_number, 4), '****'))
-                   AS masked_identity_number
-        FROM patients
-        WHERE LOCATE(%s, name) > 0 OR %s = ''
-        ORDER BY id
-        """,
-        (query, query),
-    )
     return render_template(
         "patients.html",
-        patients=patients,
+        patients=db.list_patients(query),
         query=query,
         name=name,
         error=error,
