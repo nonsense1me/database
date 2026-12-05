@@ -96,7 +96,9 @@ select {
 .patient-table td:nth-child(3) { font-variant-numeric: tabular-nums; }
 .patient-form label { margin-top: 14px; }
 .patient-form .muted { font-size: .875rem; }
-.patient-edit-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.patient-page-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.patient-new-panel { max-width: 480px; }
+.booking-new-patient { margin-top: 12px; }
 .patient-delete { margin-top: 12px; }
 .patient-delete summary { color: #852e2c; cursor: pointer; }
 .button-danger { margin-top: 12px; color: #fff; background: #852e2c; }

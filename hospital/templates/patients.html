@@ -55,18 +55,7 @@
 
     <section class="panel booking-panel" aria-labelledby="create-patient-heading">
         <h2 id="create-patient-heading">新增患者</h2>
-        <form class="patient-form" method="post" action="{{ url_for('patients.create') }}" autocomplete="off">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <label for="name">姓名
-                <input class="text-field" type="text" id="name" name="name" maxlength="60" value="{{ name }}" required>
-            </label>
-            <label for="identity_number">证件号
-                <input class="text-field" type="text" id="identity_number" name="identity_number"
-                       maxlength="18" aria-describedby="demo-id-note" spellcheck="false" required>
-            </label>
-            <p class="muted" id="demo-id-note">课堂演示请使用 DEMO 加 14 位数字的模拟号码。</p>
-            <button class="button button-primary" type="submit">保存患者</button>
-        </form>
+        {% include "patient_create_form.html" %}
     </section>
 </div>
 {% endblock %}

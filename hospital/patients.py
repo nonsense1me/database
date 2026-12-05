@@ -4,7 +4,7 @@ from flask import Blueprint, flash, redirect, render_template, request, url_for
 from mysql.connector import IntegrityError, errorcode
 
 from . import db
-from .forms import csrf_token, require_csrf
+from .forms import booking_context, csrf_token, require_csrf
 
 
 patients_blueprint = Blueprint("patients", __name__, url_prefix="/patients")
@@ -34,6 +34,19 @@ def render_directory(query="", *, name="", error=None):
         query=query,
         name=name,
         error=error,
+        booking=None,
+        csrf_token=csrf_token(),
+    )
+
+
+def render_creation(booking, *, name="", error=None):
+    if booking["schedule"] is None:
+        return render_directory(name=name, error=error)
+    return render_template(
+        "patient_new.html",
+        booking=booking,
+        name=name,
+        error=error,
         csrf_token=csrf_token(),
     )
 
@@ -53,12 +66,21 @@ def directory():
     return render_directory(request.args.get("q", "").strip())
 
 
+@patients_blueprint.get("/new")
+def new_from_booking():
+    booking = booking_context(request.args)
+    if booking["schedule"] is None:
+        return redirect(url_for("patients.directory"))
+    return render_creation(booking)
+
+
 @patients_blueprint.post("")
 def create():
     require_csrf(EXPIRED_FORM)
+    booking = booking_context(request.form)
     name, identity_number, error = patient_form_values(identity_required=True)
     if error:
-        return render_directory(name=name, error=error), 400
+        return render_creation(booking, name=name, error=error), 400
 
     try:
         with db.get_db().cursor() as cursor:
@@ -70,9 +92,11 @@ def create():
     except IntegrityError as error:
         if error.errno != errorcode.ER_DUP_ENTRY:
             raise
-        return render_directory(name=name, error=IDENTITY_IN_USE), 409
+        return render_creation(booking, name=name, error=IDENTITY_IN_USE), 409
 
     flash(f"患者已新增，编号 {patient_id}。")
+    if booking["schedule"] is not None:
+        return redirect(url_for("index", patient_id=patient_id, _anchor="booking-heading", **booking), code=303)
     return redirect(url_for("patients.directory", q=name), code=303)
 
 

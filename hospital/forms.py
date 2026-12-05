@@ -14,3 +14,14 @@ def require_csrf(expired_message):
     submitted = request.form.get("csrf_token", "")
     if not expected or not secrets.compare_digest(expected.encode("ascii"), submitted.encode("utf-8")):
         abort(403, expired_message)
+
+
+def read_id(values, name):
+    value = values.get(name, type=int)
+    if value is not None and 0 < value <= 4_294_967_295:
+        return value
+    return None
+
+
+def booking_context(values):
+    return {name: read_id(values, name) for name in ("department", "doctor", "schedule")}

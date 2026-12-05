@@ -6,7 +6,7 @@ from flask import Flask, flash, redirect, render_template, request, url_for
 from mysql.connector import errorcode
 
 from . import db, records
-from .forms import csrf_token, require_csrf
+from .forms import booking_context, csrf_token, read_id, require_csrf
 from .patients import patients_blueprint
 
 
@@ -37,7 +37,8 @@ def create_app():
         form = request.form
 
         patient_id = read_id(form, "patient_id")
-        schedule_id = read_id(form, "schedule")
+        selection = booking_context(form)
+        schedule_id = selection["schedule"]
         if patient_id is None or schedule_id is None:
             return render_booking_page(form, error="请选择患者和排班。"), 400
 
@@ -53,15 +54,7 @@ def create_app():
             raise
 
         flash(f"挂号成功，挂号单号 {registration_id}。")
-        return redirect(
-            url_for(
-                "index",
-                department=read_id(form, "department"),
-                doctor=read_id(form, "doctor"),
-                schedule=schedule_id,
-            ),
-            code=303,
-        )
+        return redirect(url_for("index", **selection), code=303)
 
     @app.errorhandler(mysql.connector.Error)
     def database_error(error):
@@ -73,13 +66,6 @@ def create_app():
         return render_template("error.html", message=error.description), 403
 
     return app
-
-
-def read_id(values, name):
-    value = values.get(name, type=int)
-    if value is not None and 0 < value <= 4_294_967_295:
-        return value
-    return None
 
 
 def render_booking_page(values, *, error=None):

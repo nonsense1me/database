@@ -99,6 +99,10 @@
             {% else %}
                 <p class="muted">数据库里还没有可选患者。</p>
             {% endif %}
+            {% if selected_schedule.remaining_slots > 0 %}
+                <a class="button button-secondary booking-new-patient"
+                   href="{{ url_for('patients.new_from_booking', department=department_id, doctor=doctor_id, schedule=selected_schedule.id) }}">新增患者</a>
+            {% endif %}
         {% else %}
             <p class="muted">请先选择一个有剩余号源的排班。</p>
         {% endif %}
