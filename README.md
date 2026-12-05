@@ -1,6 +1,6 @@
 # 医院挂号系统
 
-数据库课程项目，使用 Flask、MySQL 和 InnoDB。系统支持新增和按姓名查询模拟患者、按科室和医生筛选排班并挂号，以及按挂号单录入、查看和查询病历。每条挂号最多关联一份病历。患者列表和病历详情均对证件号脱敏。患者编辑与删除、手工排班属于后续模块。
+数据库课程项目，使用 Flask、MySQL 和 InnoDB。系统支持新增、查询和编辑模拟患者，删除尚无挂号记录的患者，按科室和医生筛选排班并挂号，以及按挂号单录入、查看和查询病历。每条挂号最多关联一份病历。患者管理页和病历详情均对证件号脱敏。
 
 ## 本地启动
 
@@ -22,13 +22,18 @@
    .\.venv\Scripts\python.exe -m pip install -r requirements.txt
    $env:MYSQL_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'MySQL 应用账号密码' -AsSecureString)).Password
    .\.venv\Scripts\python.exe -m flask --app hospital init-db --seed
-   .\.venv\Scripts\python.exe -m flask --app hospital run
    ```
 
    macOS/Linux 可使用 `python3 -m venv .venv` 和 `.venv/bin/python`，在 Bash 中通过 `read -rsp 'MySQL password: ' MYSQL_PASSWORD` 和 `export MYSQL_PASSWORD` 设置密码。
 
-3. 打开 [本地挂号页](http://127.0.0.1:5000)。任选一个有号的排班和一个模拟患者，提交后页面会显示挂号单号，余号减 1。
-4. 打开导航中的「患者管理」，可以查询姓名或新增演示档案。证件号可使用 `DEMO` 加 14 位数字，例如 `DEMO00000000000004`。返回挂号页并选择排班，即可选中新建的患者。
+3. 建表后，在 MySQL 管理员客户端执行以下授权，启用患者删除功能。已有项目库可直接执行。
+
+   ```sql
+   GRANT DELETE ON hospital_registration.patients TO 'hospital_app'@'127.0.0.1';
+   ```
+
+4. 回到第 2 步使用的 PowerShell 终端，运行 `.\.venv\Scripts\python.exe -m flask --app hospital run`。打开 [本地挂号页](http://127.0.0.1:5000)，选排班和模拟患者后提交，页面会显示挂号单号并更新余号。
+5. 打开导航中的「患者管理」，可以查询、新增或编辑模拟患者。证件号可使用 `DEMO` 加 14 位数字，例如 `DEMO00000000000004`。编辑时留空新证件号可保留原号码。无挂号记录的患者可从编辑页删除。
 
 默认连接 `127.0.0.1:3306` 上的 `hospital_registration` 库。可用 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_USER` 和 `MYSQL_DATABASE` 覆盖默认配置。开发服务器默认只监听本机。
 

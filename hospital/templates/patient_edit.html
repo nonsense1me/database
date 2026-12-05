@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}编辑患者 · 医院挂号系统{% endblock %}
+{% block content %}
+<div class="page-heading patient-edit-heading">
+    <h1>编辑患者</h1>
+    <a class="button button-secondary" href="{{ url_for('patients.directory') }}">返回患者列表</a>
+</div>
+
+{% if error %}
+    <p class="notice notice-error" role="alert">{{ error }}</p>
+{% endif %}
+
+<div class="booking-layout">
+    <section class="panel booking-panel" aria-labelledby="patient-details-heading">
+        <h2 id="patient-details-heading">患者资料</h2>
+        <dl class="booking-summary">
+            <div><dt>患者编号</dt><dd>{{ patient.id }}</dd></div>
+            <div><dt>当前证件号</dt><dd>{{ patient.masked_identity_number }}</dd></div>
+        </dl>
+        <form class="patient-form" method="post"
+              action="{{ url_for('patients.edit', patient_id=patient.id) }}" autocomplete="off">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label for="name">姓名
+                <input class="text-field" type="text" id="name" name="name" maxlength="60"
+                       value="{{ name }}" required>
+            </label>
+            <label for="identity_number">新证件号（选填）
+                <input class="text-field" type="text" id="identity_number" name="identity_number"
+                       maxlength="18" aria-describedby="identity-note" spellcheck="false">
+            </label>
+            <p class="muted" id="identity-note">留空可保留原号码。课堂演示请使用 DEMO 加 14 位数字的模拟号码。</p>
+            <button class="button button-primary" type="submit">保存修改</button>
+        </form>
+    </section>
+
+    <section class="panel booking-panel" aria-labelledby="delete-patient-heading">
+        <h2 id="delete-patient-heading">删除患者</h2>
+        {% if patient.has_registrations %}
+            <p class="muted">该患者已有挂号记录，无法删除。</p>
+        {% else %}
+            <details class="patient-delete">
+                <summary>删除档案</summary>
+                <p class="muted">删除后，该患者将从患者列表和挂号选项中移除。</p>
+                <form method="post" action="{{ url_for('patients.delete', patient_id=patient.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button class="button button-danger" type="submit">确认删除</button>
+                </form>
+            </details>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

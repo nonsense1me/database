@@ -62,6 +62,40 @@ def list_patients(query):
     )
 
 
+def get_patient(patient_id):
+    rows = fetch_all(
+        f"""
+        SELECT p.id, p.name, {MASKED_PATIENT_IDENTITY},
+               EXISTS (SELECT 1 FROM registrations AS r WHERE r.patient_id = p.id)
+                   AS has_registrations
+        FROM patients AS p
+        WHERE p.id = %s
+        """,
+        (patient_id,),
+    )
+    return rows[0] if rows else None
+
+
+def update_patient(patient_id, name, identity_number):
+    with get_db().cursor() as cursor:
+        cursor.execute(
+            """
+            UPDATE patients
+            SET name = %s, identity_number = COALESCE(%s, identity_number)
+            WHERE id = %s
+            """,
+            (name, identity_number or None, patient_id),
+        )
+        return cursor.rowcount
+
+
+def delete_patient(patient_id):
+    with get_db().cursor() as cursor:
+        # The registration foreign key also protects against concurrent bookings.
+        cursor.execute("DELETE FROM patients WHERE id = %s", (patient_id,))
+        return cursor.rowcount
+
+
 def list_schedules(department_id, doctor_id):
     return fetch_all(
         """

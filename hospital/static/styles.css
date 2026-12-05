@@ -93,9 +93,14 @@ select {
 .patient-table { width: 100%; border-collapse: collapse; text-align: left; }
 .patient-table th, .patient-table td { padding: 10px 12px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .patient-table th { background: #f2f6f7; }
-.patient-table td:last-child { font-variant-numeric: tabular-nums; }
+.patient-table td:nth-child(3) { font-variant-numeric: tabular-nums; }
 .patient-form label { margin-top: 14px; }
 .patient-form .muted { font-size: .875rem; }
+.patient-edit-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.patient-delete { margin-top: 12px; }
+.patient-delete summary { color: #852e2c; cursor: pointer; }
+.button-danger { margin-top: 12px; color: #fff; background: #852e2c; }
+.button-danger:hover { background: #6a2220; }
 
 @media (max-width: 760px) {
     .main-content { padding-top: 28px; }

@@ -30,6 +30,7 @@
                         <th scope="col">编号</th>
                         <th scope="col">姓名</th>
                         <th scope="col">证件号</th>
+                        <th scope="col">操作</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -38,6 +39,11 @@
                             <td>{{ patient.id }}</td>
                             <td>{{ patient.name }}</td>
                             <td>{{ patient.masked_identity_number }}</td>
+                            <td>
+                                <a class="button button-secondary button-small"
+                                   href="{{ url_for('patients.edit', patient_id=patient.id) }}"
+                                   aria-label="编辑{{ patient.name }}（编号 {{ patient.id }}）">编辑</a>
+                            </td>
                         </tr>
                     {% endfor %}
                 </tbody>

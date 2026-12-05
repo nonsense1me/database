@@ -9,6 +9,22 @@ from .forms import csrf_token, require_csrf
 
 patients_blueprint = Blueprint("patients", __name__, url_prefix="/patients")
 IDENTITY_FORMAT = re.compile(r"(?:[0-9]{17}[0-9X]|DEMO[0-9]{14})")
+PATIENT_PATH = "/<int(min=1,max=4294967295):patient_id>"
+EXPIRED_FORM = "患者表单已失效，请刷新页面后重试。"
+PATIENT_NOT_FOUND = "患者档案不存在或已删除。"
+IDENTITY_IN_USE = "该证件号已登记，请先查询已有档案。"
+PATIENT_HAS_REGISTRATIONS = "该患者已有挂号记录，无法删除。"
+
+
+def patient_form_values(*, identity_required):
+    name = request.form.get("name", "").strip()
+    identity_number = request.form.get("identity_number", "").strip().upper()
+    error = None
+    if not 1 <= len(name) <= 60:
+        error = "姓名必填，最多 60 个字符。"
+    elif (identity_required or identity_number) and not IDENTITY_FORMAT.fullmatch(identity_number):
+        error = "请填写 18 位证件号，或使用 DEMO 加 14 位数字的模拟号码。"
+    return name, identity_number, error
 
 
 def render_directory(query="", *, name="", error=None):
@@ -22,6 +38,16 @@ def render_directory(query="", *, name="", error=None):
     )
 
 
+def render_edit(patient, *, name, error=None):
+    return render_template(
+        "patient_edit.html",
+        patient=patient,
+        name=name,
+        error=error,
+        csrf_token=csrf_token(),
+    )
+
+
 @patients_blueprint.get("")
 def directory():
     return render_directory(request.args.get("q", "").strip())
@@ -29,16 +55,10 @@ def directory():
 
 @patients_blueprint.post("")
 def create():
-    require_csrf("患者表单已失效，请刷新页面后重试。")
-    name = request.form.get("name", "").strip()
-    identity_number = request.form.get("identity_number", "").strip().upper()
-    if not 1 <= len(name) <= 60:
-        return render_directory(name=name, error="姓名必填，最多 60 个字符。"), 400
-    if not IDENTITY_FORMAT.fullmatch(identity_number):
-        return render_directory(
-            name=name,
-            error="请填写 18 位证件号，或使用 DEMO 加 14 位数字的模拟号码。",
-        ), 400
+    require_csrf(EXPIRED_FORM)
+    name, identity_number, error = patient_form_values(identity_required=True)
+    if error:
+        return render_directory(name=name, error=error), 400
 
     try:
         with db.get_db().cursor() as cursor:
@@ -50,7 +70,49 @@ def create():
     except IntegrityError as error:
         if error.errno != errorcode.ER_DUP_ENTRY:
             raise
-        return render_directory(name=name, error="该证件号已登记，请先查询已有档案。"), 409
+        return render_directory(name=name, error=IDENTITY_IN_USE), 409
 
     flash(f"患者已新增，编号 {patient_id}。")
     return redirect(url_for("patients.directory", q=name), code=303)
+
+
+@patients_blueprint.route(PATIENT_PATH + "/edit", methods=["GET", "POST"])
+def edit(patient_id):
+    if request.method == "POST":
+        require_csrf(EXPIRED_FORM)
+    patient = db.get_patient(patient_id)
+    if patient is None:
+        return render_directory(error=PATIENT_NOT_FOUND), 404
+    if request.method != "POST":
+        return render_edit(patient, name=patient["name"])
+
+    name, identity_number, error = patient_form_values(identity_required=False)
+    if error:
+        return render_edit(patient, name=name, error=error), 400
+    try:
+        updated = db.update_patient(patient_id, name, identity_number)
+    except IntegrityError as error:
+        if error.errno != errorcode.ER_DUP_ENTRY:
+            raise
+        return render_edit(patient, name=name, error=IDENTITY_IN_USE), 409
+    if not updated and db.get_patient(patient_id) is None:
+        return render_directory(error=PATIENT_NOT_FOUND), 404
+
+    flash(f"患者资料已更新，编号 {patient_id}。")
+    return redirect(url_for("patients.directory", q=name), code=303)
+
+
+@patients_blueprint.post(PATIENT_PATH + "/delete")
+def delete(patient_id):
+    require_csrf(EXPIRED_FORM)
+    try:
+        removed = db.delete_patient(patient_id)
+    except IntegrityError as error:
+        if error.errno not in (errorcode.ER_ROW_IS_REFERENCED, errorcode.ER_ROW_IS_REFERENCED_2):
+            raise
+        return render_directory(error=PATIENT_HAS_REGISTRATIONS), 409
+    if not removed:
+        return render_directory(error=PATIENT_NOT_FOUND), 404
+
+    flash(f"患者已删除，编号 {patient_id}。")
+    return redirect(url_for("patients.directory"), code=303)
