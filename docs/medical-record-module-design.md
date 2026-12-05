@@ -172,7 +172,7 @@ COMMIT
 
 | 文件 | 变更类型 | 说明 |
 | --- | --- | --- |
-| `hospital/records.py` | 新增 | 病历模块 Blueprint：路由、表单校验、CSRF |
+| `hospital/records.py` | 新增 | 病历模块 Blueprint：路由、表单校验；CSRF 复用 `hospital/forms.py`
 | `hospital/templates/records/list.html` | 新增 | 病历管理页 |
 | `hospital/templates/records/form.html` | 新增 | 病历录入/查看页 |
 | `hospital/templates/records/error.html` | 新增 | 病历模块的错误页 |

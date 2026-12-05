@@ -1,11 +1,11 @@
 # 病历模块与系统测试用例清单
 
-- 版本：v1.0
-- 日期：2026-12-01
+- 版本：v1.1
+- 日期：2026-12-01（初版）、2026-12-05（合并患者管理后补 TC-VIEW-04 并复测）
 - 设计人：小何（系统测试员）
 - 依据：[病历模块字段确认与接口设计](medical-record-module-design.md)、[数据库字段与模块接口约定（第 1 周）](database-fields-and-module-contract.md)
 - 自动化：`tests/` 目录，pytest 执行；用例函数名与下表"自动化用例"列一一对应
-- 用例总数：33 条（REC 16、VIEW 3、QRY 6、ONE 3、SYS 5），由 48 个 pytest 测试函数实现；
+- 用例总数：34 条（REC 16、VIEW 4、QRY 6、ONE 3、SYS 5），由 50 个 pytest 测试函数实现；
   参数化用例（如非法挂号单号 4 种取值）在报告中按一个用例统计，执行记录按函数逐个统计
 
 ## 1. 约定
@@ -46,6 +46,7 @@
 | TC-VIEW-01 | P0 | 已有病历时显示内容 | 该挂号已有病历 | 打开病历页 | 显示病历编号、诊断结果、处方，不再显示录入表单 | `test_view_existing_record` |
 | TC-VIEW-02 | P0 | 无病历时显示表单 | 该挂号无病历 | 打开病历页 | 显示录入表单，含两个输入框和提交按钮 | `test_form_for_registration_without_record` |
 | TC-VIEW-03 | P1 | 展示挂号上下文 | 该挂号有患者、医生、科室、日期 | 打开病历页 | 显示挂号单号、患者姓名、科室、医生、出诊日期 | `test_record_page_shows_registration_context` |
+| TC-VIEW-04 | P1 | 证件号脱敏（合并患者管理后补） | 患者证件号为 18 位或异常长度 | 打开该挂号单的病历页 | 页面只显示 `**************` + 后四位；异常长度显示全 `*`；原文不出现 | `test_record_page_masks_patient_identity` |
 
 ## 4. 病历查询（QRY）
 

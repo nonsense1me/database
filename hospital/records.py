@@ -5,8 +5,6 @@ registration keeps at most one medical record: the unique key on
 ``medical_records.registration_id`` is the hard guarantee and this module turns
 the duplicate into a readable 409 before the key is hit.
 """
-import secrets
-
 import mysql.connector
 from flask import (
     Blueprint,
@@ -14,18 +12,19 @@ from flask import (
     redirect,
     render_template,
     request,
-    session,
     url_for,
 )
 from mysql.connector import errorcode
 
 from . import db
+from .forms import csrf_token, require_csrf
 
 bp = Blueprint("records", __name__)
 
 TEXT_MAX_LENGTH = 2000
 MAX_ID = 4_294_967_295
 MAX_QUERY_NAME_LENGTH = 60
+CSRF_EXPIRED_MESSAGE = "表单已失效，请刷新页面后重试。"
 
 
 def parse_record_form(form):
@@ -47,20 +46,10 @@ def parse_record_form(form):
     return values, errors
 
 
-def issue_csrf_token():
-    token = session.get("csrf_token")
-    if not token:
-        token = secrets.token_urlsafe()
-        session["csrf_token"] = token
-    return token
-
-
-def csrf_token_matches(form):
-    expected = session.get("csrf_token")
-    submitted = form.get("csrf_token", "")
-    if not expected or not submitted:
-        return False
-    return secrets.compare_digest(expected.encode("utf-8"), submitted.encode("utf-8"))
+@bp.errorhandler(403)
+def invalid_form(error):
+    """Keep the record page's own error layout for an expired form."""
+    return render_record_error(error.description or CSRF_EXPIRED_MESSAGE, 403)
 
 
 def read_id(values, name):
@@ -92,10 +81,7 @@ def record_for_registration(registration_id):
         return render_record_error("挂号单号超出范围，请从病历管理页重新选择。", 404)
 
     if request.method == "POST":
-        if not csrf_token_matches(request.form):
-            return render_record_error(
-                "表单已失效，请刷新页面后重试。", 403, back_to_detail=registration_id
-            )
+        require_csrf(CSRF_EXPIRED_MESSAGE)
 
         values, errors = parse_record_form(request.form)
         registration = db.get_registration(registration_id)
@@ -145,7 +131,7 @@ def render_record_page(registration, *, values=None, errors=None, error=None, st
             values=values or {"diagnosis": "", "prescription": ""},
             errors=errors or {},
             error=error,
-            csrf_token=issue_csrf_token(),
+            csrf_token=csrf_token(),
             max_length=TEXT_MAX_LENGTH,
         ),
         status,
