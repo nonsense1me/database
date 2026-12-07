@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% set heading = '编辑科室' if department else '新增科室' %}
+{% block title %}{{ heading }} · 医院挂号系统{% endblock %}
+{% block content %}
+<div class="page-heading">
+    <h1>{{ heading }}</h1>
+    {% if department %}
+        <p>科室编号 {{ department.id }}。改名不影响已有的医生、排班和挂号记录，它们会显示新名称。</p>
+    {% else %}
+        <p>新增后，这个科室会出现在挂号页的科室筛选里，也可以在新增医生时选择。</p>
+    {% endif %}
+</div>
+
+{% if error %}
+    <p class="notice notice-error" role="alert">没有保存，请按下面的提示修改后重试。</p>
+{% endif %}
+
+<section class="panel form-panel" aria-label="{{ heading }}">
+    <form method="post"
+          action="{{ url_for('catalog.edit_department', department_id=department.id) if department else url_for('catalog.new_department') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="field">
+            <label for="name">科室名称<span class="required" aria-hidden="true">*</span>
+                <input id="name" name="name" type="text" maxlength="{{ max_length }}" required
+                       placeholder="例如：儿科" value="{{ name }}"
+                       {% if error %}aria-invalid="true" aria-describedby="name-error"{% endif %}>
+            </label>
+            {% if error %}
+                <p class="field-error" id="name-error">{{ error }}</p>
+            {% endif %}
+            <p class="field-hint">必填，最多 {{ max_length }} 个字，不能和已有科室重名。</p>
+        </div>
+        <div class="actions">
+            <button class="button button-primary button-inline" type="submit">保存</button>
+            <a class="button button-secondary" href="{{ url_for('catalog.list_departments') }}">取消</a>
+        </div>
+    </form>
+</section>
+{% endblock %}

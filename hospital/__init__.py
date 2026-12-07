@@ -6,6 +6,7 @@ from flask import Flask, flash, redirect, render_template, request, url_for
 from mysql.connector import errorcode
 
 from . import db, records, schedules
+from .catalog import bp as catalog_blueprint
 from .forms import booking_context, csrf_token, read_id, require_csrf
 from .patients import patients_blueprint
 
@@ -27,6 +28,7 @@ def create_app():
     app.register_blueprint(patients_blueprint)
     app.register_blueprint(records.bp)
     app.register_blueprint(schedules.bp)
+    app.register_blueprint(catalog_blueprint)
 
     @app.get("/")
     def index():

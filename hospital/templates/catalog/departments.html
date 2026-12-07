@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}科室管理 · 医院挂号系统{% endblock %}
+{% block content %}
+<div class="page-heading heading-with-action">
+    <div>
+        <h1>科室管理</h1>
+        <p>维护挂号页可以选择的科室。科室名称不能重复；改名后，该科室下的医生、排班和历史挂号都会显示新名称。</p>
+    </div>
+    <a class="button button-primary button-inline" href="{{ url_for('catalog.new_department') }}">新增科室</a>
+</div>
+
+{% for message in get_flashed_messages() %}
+    <p class="notice notice-success" role="status">{{ message }}</p>
+{% endfor %}
+
+<section class="panel" aria-labelledby="department-list-heading">
+    <div class="panel-header">
+        <h2 id="department-list-heading">科室列表</h2>
+        <form class="filters filters-single" method="get" action="{{ url_for('catalog.list_departments') }}">
+            <label for="q">科室名称
+                <input id="q" name="q" type="text" maxlength="60" placeholder="输入名称的一部分即可" value="{{ keyword }}">
+            </label>
+            <button class="button button-secondary" type="submit">查询</button>
+        </form>
+    </div>
+
+    {% if departments %}
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th scope="col">编号</th>
+                        <th scope="col">科室名称</th>
+                        <th scope="col">医生</th>
+                        <th scope="col"><span class="visually-hidden">操作</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for department in departments %}
+                        <tr>
+                            <td class="cell-id">{{ department.id }}</td>
+                            <td>{{ department.name }}</td>
+                            <td>
+                                {% if department.doctor_count %}
+                                    <a href="{{ url_for('catalog.list_doctors', department=department.id) }}">{{ department.doctor_count }} 位医生</a>
+                                {% else %}
+                                    <span class="muted-text">暂无医生</span>
+                                {% endif %}
+                            </td>
+                            <td class="cell-action">
+                                <a class="button button-secondary button-small"
+                                   aria-label="编辑{{ department.name }}"
+                                   href="{{ url_for('catalog.edit_department', department_id=department.id) }}">编辑</a>
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% elif keyword %}
+        <p class="empty">没有名称包含“{{ keyword }}”的科室。</p>
+    {% else %}
+        <p class="empty">还没有科室，请先新增科室。</p>
+    {% endif %}
+</section>
+{% endblock %}

@@ -13,15 +13,20 @@
                 <span class="brand-mark" aria-hidden="true">+</span>
                 <span>医院挂号系统</span>
             </a>
+            {% set endpoint = request.endpoint or '' %}
             <nav class="site-nav" aria-label="主导航">
                 <a href="{{ url_for('index') }}"
-                   {% if request.endpoint == 'index' %}aria-current="page"{% endif %}>预约挂号</a>
+                   {% if endpoint == 'index' %}aria-current="page"{% endif %}>预约挂号</a>
+                <a href="{{ url_for('catalog.list_departments') }}"
+                   {% if endpoint.startswith('catalog.') and 'department' in endpoint %}aria-current="page"{% endif %}>科室管理</a>
+                <a href="{{ url_for('catalog.list_doctors') }}"
+                   {% if endpoint.startswith('catalog.') and 'doctor' in endpoint %}aria-current="page"{% endif %}>医生管理</a>
                 <a href="{{ url_for('schedules.directory') }}"
                    {% if request.blueprint == 'schedules' %}aria-current="page"{% endif %}>排班管理</a>
                 <a href="{{ url_for('patients.directory') }}"
                    {% if request.blueprint == 'patients' %}aria-current="page"{% endif %}>患者管理</a>
                 <a href="{{ url_for('records.list_records') }}"
-                   {% if request.endpoint and request.endpoint.startswith('records.') %}aria-current="page"{% endif %}>病历管理</a>
+                   {% if endpoint.startswith('records.') %}aria-current="page"{% endif %}>病历管理</a>
             </nav>
         </div>
     </header>
