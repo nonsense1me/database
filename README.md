@@ -77,6 +77,8 @@
 测试结果见 [测试报告](docs/test-report.docx)（10 页，含统计与截图）、[自动化执行日志](docs/test-execution-log.md) 和 [缺陷跟踪表](docs/defects.md)；
 答辩演示步骤见 [演示脚本](docs/demo-script.md)。
 
+系统设计（分层结构、模块划分、挂号扣号事务、接口清单、部署方式）见 [系统设计说明书](docs/system-design.docx)。
+
 ## 自动化测试
 
 测试需要 MySQL，并使用独立的测试库，不会改动演示数据：
