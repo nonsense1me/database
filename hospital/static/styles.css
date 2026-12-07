@@ -90,13 +90,13 @@ select {
 .patient-search { display: flex; align-items: end; gap: 12px; margin-top: 16px; }
 .patient-search label { flex: 1; min-width: 0; }
 .text-field { width: 100%; min-height: 42px; margin-top: 6px; padding: 0 10px; border: 1px solid #aabdc4; border-radius: 8px; color: inherit; background: #fff; font: inherit; }
-.patient-table { width: 100%; border-collapse: collapse; text-align: left; }
-.patient-table th, .patient-table td { padding: 10px 12px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
-.patient-table th { background: #f2f6f7; }
-.patient-table td:nth-child(3) { font-variant-numeric: tabular-nums; }
-.patient-form label { margin-top: 14px; }
-.patient-form .muted { font-size: .875rem; }
-.patient-page-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.directory-table { width: 100%; border-collapse: collapse; text-align: left; }
+.directory-table th, .directory-table td { padding: 10px 12px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.directory-table th { background: #f2f6f7; }
+.directory-table td:nth-child(3) { font-variant-numeric: tabular-nums; }
+.detail-form label { margin-top: 14px; }
+.detail-form .muted { font-size: .875rem; }
+.page-heading-with-action { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .patient-new-panel { max-width: 480px; }
 .booking-new-patient { margin-top: 12px; }
 .patient-delete { margin-top: 12px; }
@@ -116,7 +116,13 @@ select {
 /* ---------- 病历模块（小何）：导航布局、表格、表单、病历正文 ---------- */
 
 /* 导航的配色和选中态由 .masthead nav a 统一负责，这里只管排列，避免两套样式叠加。 */
-.site-nav { display: flex; gap: 20px; margin-left: auto; }
+.site-nav { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; margin-left: auto; }
+
+@media (max-width: 600px) {
+    .masthead-inner { flex-wrap: wrap; padding-block: 8px; }
+    .site-nav { width: 100%; justify-content: flex-start; gap: 4px; margin-left: 0; }
+    .masthead nav a { padding-inline: 6px; }
+}
 
 .records-stack { display: grid; gap: 20px; }
 .record-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 20px; align-items: start; }

@@ -1,0 +1,14 @@
+<label for="doctor_id">出诊医生
+    <select id="doctor_id" name="doctor_id" required>
+        <option value="">请选择医生</option>
+        {% for doctor in doctors %}
+            <option value="{{ doctor.id }}" {% if doctor.id == draft.doctor_id %}selected{% endif %}>
+                {{ doctor.name }}（{{ doctor.department_name }}）
+            </option>
+        {% endfor %}
+    </select>
+</label>
+<label for="visit_date">出诊日期
+    <input class="text-field" type="date" id="visit_date" name="visit_date"
+           value="{{ draft.visit_date or '' }}" required>
+</label>

@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}排班管理 · 医院挂号系统{% endblock %}
+{% block content %}
+<div class="page-heading">
+    <h1>排班管理</h1>
+</div>
+
+{% for message in get_flashed_messages() %}
+    <p class="notice notice-success" role="status">{{ message }}</p>
+{% endfor %}
+{% if error %}
+    <p class="notice notice-error" role="alert">{{ error }}</p>
+{% endif %}
+
+<div class="booking-layout">
+    <section class="panel" aria-labelledby="schedule-directory-heading">
+        <div class="panel-header">
+            <h2 id="schedule-directory-heading">查询排班</h2>
+            <form class="filters" method="get" action="{{ url_for('schedules.directory') }}">
+                <label for="doctor">医生
+                    <select id="doctor" name="doctor">
+                        <option value="">全部医生</option>
+                        {% for doctor in doctors %}
+                            <option value="{{ doctor.id }}" {% if doctor.id == filter_doctor %}selected{% endif %}>
+                                {{ doctor.name }}（{{ doctor.department_name }}）
+                            </option>
+                        {% endfor %}
+                    </select>
+                </label>
+                <label for="date">出诊日期
+                    <input class="text-field" type="date" id="date" name="date" value="{{ filter_date or '' }}">
+                </label>
+                <button class="button button-secondary" type="submit">查询</button>
+            </form>
+        </div>
+
+        {% if schedules %}
+            <table class="directory-table" aria-labelledby="schedule-directory-heading">
+                <thead>
+                    <tr>
+                        <th scope="col">出诊日期</th>
+                        <th scope="col">医生</th>
+                        <th scope="col">余号</th>
+                        <th scope="col">操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for schedule in schedules %}
+                        <tr>
+                            <td>{{ schedule.visit_date }}</td>
+                            <td>
+                                <div class="doctor">{{ schedule.doctor_name }} <span>{{ schedule.department_name }}</span></div>
+                            </td>
+                            <td>{{ schedule.remaining_slots }}</td>
+                            <td>
+                                <a class="button button-secondary button-small"
+                                   href="{{ url_for('schedules.edit', schedule_id=schedule.id) }}"
+                                   aria-label="编辑{{ schedule.doctor_name }} {{ schedule.visit_date }}的排班">编辑</a>
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        {% else %}
+            <p class="empty">没有找到符合条件的排班。</p>
+        {% endif %}
+    </section>
+
+    <section class="panel booking-panel" aria-labelledby="schedule-create-heading">
+        <h2 id="schedule-create-heading">新增排班</h2>
+        <form class="detail-form" method="post" action="{{ url_for('schedules.create') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            {% include "schedules/fields.html" %}
+            <label for="remaining_slots">初始余号
+                <input class="text-field" type="number" id="remaining_slots" name="remaining_slots" min="0"
+                       max="{{ max_slots }}" step="1" value="{{ draft.remaining_slots }}" required>
+            </label>
+            <button class="button button-primary" type="submit">保存排班</button>
+        </form>
+    </section>
+</div>
+{% endblock %}

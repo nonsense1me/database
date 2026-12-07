@@ -7,6 +7,7 @@ from flask.cli import with_appcontext
 
 
 SQL_DIRECTORY = Path(__file__).resolve().parent.parent / "sql"
+MAX_REMAINING_SLOTS = 2_147_483_647
 MASKED_PATIENT_IDENTITY = """
     CASE WHEN CHAR_LENGTH(p.identity_number) = 18
         THEN CONCAT('**************', RIGHT(p.identity_number, 4))
@@ -96,7 +97,7 @@ def delete_patient(patient_id):
         return cursor.rowcount
 
 
-def list_schedules(department_id, doctor_id):
+def list_schedules(department_id, doctor_id, *, visit_date=None, include_past=False):
     return fetch_all(
         """
         SELECT s.id, s.visit_date, s.remaining_slots,
@@ -104,13 +105,71 @@ def list_schedules(department_id, doctor_id):
         FROM schedules AS s
         JOIN doctors AS d ON d.id = s.doctor_id
         JOIN departments AS dept ON dept.id = d.department_id
-        WHERE s.visit_date >= CURRENT_DATE
+        WHERE (%s OR s.visit_date >= CURRENT_DATE)
           AND (%s IS NULL OR dept.id = %s)
           AND (%s IS NULL OR d.id = %s)
+          AND (%s IS NULL OR s.visit_date = %s)
         ORDER BY s.visit_date, dept.id, d.id, s.id
         """,
-        (department_id, department_id, doctor_id, doctor_id),
+        (include_past, department_id, department_id, doctor_id, doctor_id, visit_date, visit_date),
     )
+
+
+def list_schedule_doctors():
+    return fetch_all(
+        """
+        SELECT d.id, d.name, dept.name AS department_name
+        FROM doctors AS d
+        JOIN departments AS dept ON dept.id = d.department_id
+        ORDER BY dept.id, d.name, d.id
+        """
+    )
+
+
+def get_schedule(schedule_id):
+    rows = fetch_all(
+        """
+        SELECT s.id, s.doctor_id, s.visit_date, s.remaining_slots,
+               EXISTS (SELECT 1 FROM registrations AS r WHERE r.schedule_id = s.id)
+                   AS has_registrations
+        FROM schedules AS s
+        WHERE s.id = %s
+        """,
+        (schedule_id,),
+    )
+    return rows[0] if rows else None
+
+
+def create_schedule(doctor_id, visit_date, remaining_slots):
+    with get_db().cursor() as cursor:
+        cursor.execute(
+            "INSERT INTO schedules (doctor_id, visit_date, remaining_slots) VALUES (%s, %s, %s)",
+            (doctor_id, visit_date, remaining_slots),
+        )
+        return cursor.lastrowid
+
+
+def update_schedule(schedule_id, doctor_id, visit_date):
+    with get_db().cursor() as cursor:
+        cursor.execute(
+            "UPDATE schedules SET doctor_id = %s, visit_date = %s WHERE id = %s",
+            (doctor_id, visit_date, schedule_id),
+        )
+        return cursor.rowcount
+
+
+def adjust_schedule_slots(schedule_id, delta):
+    with get_db().cursor() as cursor:
+        # MySQL applies the delta to the same row that the booking transaction locks.
+        cursor.execute(
+            """
+            UPDATE schedules
+            SET remaining_slots = remaining_slots + %s
+            WHERE id = %s AND remaining_slots + %s BETWEEN 0 AND %s
+            """,
+            (delta, schedule_id, delta, MAX_REMAINING_SLOTS),
+        )
+        return cursor.rowcount == 1
 
 
 def create_registration(patient_id, schedule_id):
