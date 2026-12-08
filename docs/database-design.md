@@ -77,3 +77,13 @@ erDiagram
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v tests/test_schedule_management.py tests/test_database_initialization.py
 ```
+
+### 2026-12-08 演示实测记录
+
+在独立的 MySQL 8.0.46 实例中连续执行两次 Windows 首次初始化任务。两次均成功，挂号首页和排班管理页均返回 HTTP 200。项目完整测试共 85 项，全部通过，包括同一患者重复预约和无效患者导致插入失败时的扣号回滚。
+
+另建空测试库，导入演示数据后执行 `SHOW TABLES`，得到第 2 节列出的六张表。从 `information_schema.TABLE_CONSTRAINTS` 查到排班表的主键、医生外键、医生与日期唯一约束、余号非负检查各一项。
+
+在该库选中余号为 1 的排班（本次编号为 3），两个独立 Flask 会话分别选择不同患者，同时提交挂号。一个请求返回 HTTP 303，另一个返回 HTTP 409。按排班编号复查数据库，余号为 0，关联挂号数为 1。重新演示时使用现场查询到的排班编号。
+
+联调交付给挂号模块的查询为 `db.list_schedules(department_id, doctor_id)`。字段见第 3 节；`test_schedule_fields_for_registration_module` 实际核对了科室和医生筛选结果，以及挂号页使用的排班编号、日期和余号。
