@@ -1,46 +1,64 @@
 -- Course demo data. Import into a database dedicated to this project.
 START TRANSACTION;
 
-INSERT INTO departments (id, name) VALUES
-    (1, '全科医学科'),
-    (2, '骨科'),
-    (3, '眼科')
+INSERT INTO departments (name) VALUES ('全科医学科'), ('骨科'), ('眼科')
 ON DUPLICATE KEY UPDATE id = departments.id;
 
-INSERT INTO doctors (id, name, title, department_id) VALUES
-    (1, '陈宁', '主任医师', 1),
-    (2, '周晴', '主治医师', 1),
-    (3, '林川', '副主任医师', 2),
-    (4, '许安', '主治医师', 3)
-ON DUPLICATE KEY UPDATE id = doctors.id;
+SET @general = (SELECT id FROM departments WHERE name = '全科医学科');
+SET @orthopedics = (SELECT id FROM departments WHERE name = '骨科');
+SET @ophthalmology = (SELECT id FROM departments WHERE name = '眼科');
 
-INSERT INTO patients (id, name, identity_number) VALUES
-    (1, '测试患者甲', 'DEMO00000000000001'),
-    (2, '测试患者乙', 'DEMO00000000000002'),
-    (3, '测试患者丙', 'DEMO00000000000003')
+INSERT INTO doctors (name, title, department_id)
+SELECT demo.name, demo.title, demo.department_id
+FROM (
+    SELECT 1 AS position, '陈宁' AS name, '主任医师' AS title, @general AS department_id
+    UNION ALL SELECT 2, '周晴', '主治医师', @general
+    UNION ALL SELECT 3, '林川', '副主任医师', @orthopedics
+    UNION ALL SELECT 4, '许安', '主治医师', @ophthalmology
+) AS demo
+WHERE NOT EXISTS (
+    SELECT 1 FROM doctors AS d
+    WHERE d.department_id = demo.department_id AND d.name = demo.name
+)
+ORDER BY demo.position;
+
+SET @chen = (SELECT MIN(id) FROM doctors WHERE department_id = @general AND name = '陈宁');
+SET @zhou = (SELECT MIN(id) FROM doctors WHERE department_id = @general AND name = '周晴');
+SET @lin = (SELECT MIN(id) FROM doctors WHERE department_id = @orthopedics AND name = '林川');
+SET @xu = (SELECT MIN(id) FROM doctors WHERE department_id = @ophthalmology AND name = '许安');
+
+INSERT INTO patients (name, identity_number) VALUES
+    ('测试患者甲', 'DEMO00000000000001'),
+    ('测试患者乙', 'DEMO00000000000002'),
+    ('测试患者丙', 'DEMO00000000000003')
 ON DUPLICATE KEY UPDATE id = patients.id;
 
 -- Historical visit to illustrate the registration-to-medical-record relationship.
-INSERT INTO schedules (id, visit_date, remaining_slots, doctor_id)
-VALUES (1, '2024-01-01', 0, 1)
+INSERT INTO schedules (visit_date, remaining_slots, doctor_id)
+VALUES ('2024-01-01', 0, @chen)
 ON DUPLICATE KEY UPDATE id = schedules.id;
 
-INSERT INTO registrations (id, registered_at, status, patient_id, schedule_id)
-VALUES (1, '2024-01-01 09:00:00', 'completed', 1, 1)
+SET @past_schedule = (SELECT id FROM schedules WHERE doctor_id = @chen AND visit_date = '2024-01-01');
+SET @demo_patient = (SELECT id FROM patients WHERE identity_number = 'DEMO00000000000001');
+
+INSERT INTO registrations (registered_at, status, patient_id, schedule_id)
+VALUES ('2024-01-01 09:00:00', 'completed', @demo_patient, @past_schedule)
 ON DUPLICATE KEY UPDATE id = registrations.id;
 
-INSERT INTO medical_records (id, diagnosis, prescription, registration_id)
-VALUES (1, '模拟诊断记录', '模拟处方记录', 1)
+INSERT INTO medical_records (diagnosis, prescription, registration_id)
+SELECT '模拟诊断记录', '模拟处方记录', r.id
+FROM registrations AS r
+WHERE r.patient_id = @demo_patient AND r.schedule_id = @past_schedule AND r.status = 'completed'
 ON DUPLICATE KEY UPDATE id = medical_records.id;
 
 -- Dates follow the day of import. Existing schedules keep their remaining quota.
 SET @seed_date = CURRENT_DATE;
 INSERT INTO schedules (visit_date, remaining_slots, doctor_id) VALUES
-    (@seed_date, 3, 1),
-    (@seed_date + INTERVAL 1 DAY, 1, 1),
-    (@seed_date + INTERVAL 1 DAY, 4, 2),
-    (@seed_date + INTERVAL 2 DAY, 2, 3),
-    (@seed_date + INTERVAL 2 DAY, 0, 4)
+    (@seed_date, 3, @chen),
+    (@seed_date + INTERVAL 1 DAY, 1, @chen),
+    (@seed_date + INTERVAL 1 DAY, 4, @zhou),
+    (@seed_date + INTERVAL 2 DAY, 2, @lin),
+    (@seed_date + INTERVAL 2 DAY, 0, @xu)
 ON DUPLICATE KEY UPDATE id = schedules.id;
 
 COMMIT;

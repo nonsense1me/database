@@ -100,8 +100,9 @@ def delete_patient(patient_id):
 def list_schedules(department_id, doctor_id, *, visit_date=None, include_past=False):
     return fetch_all(
         """
-        SELECT s.id, s.visit_date, s.remaining_slots,
-               d.name AS doctor_name, d.title, dept.name AS department_name
+        SELECT s.id, s.id AS schedule_id, s.visit_date, s.remaining_slots,
+               s.doctor_id, d.name AS doctor_name, d.title,
+               dept.id AS department_id, dept.name AS department_name
         FROM schedules AS s
         JOIN doctors AS d ON d.id = s.doctor_id
         JOIN departments AS dept ON dept.id = d.department_id

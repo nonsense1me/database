@@ -5,11 +5,24 @@ from threading import Barrier
 import pytest
 
 from helpers import book, csrf_token, execute, row, scalar
+from hospital import db
 
 
 def next_unused_date(conn):
     latest = scalar(conn, "SELECT MAX(visit_date) FROM schedules")
     return (latest + timedelta(days=1)).isoformat()
+
+
+def test_schedule_fields_for_registration_module(app, seed):
+    with app.app_context():
+        slots = db.list_schedules(department_id=1, doctor_id=1)
+    assert [slot["schedule_id"] for slot in slots] == [1, 2]
+    assert slots[0] == {
+        "id": 1, "schedule_id": 1, "doctor_id": 1, "doctor_name": "陈宁",
+        "title": "主任医师", "department_id": 1, "department_name": "全科医学科",
+        "visit_date": scalar(seed, "SELECT visit_date FROM schedules WHERE id = 1"),
+        "remaining_slots": 3,
+    }
 
 
 def test_create_schedule_only_appears_in_matching_search_and_booking(client, seed):
@@ -134,3 +147,36 @@ def test_concurrent_adjustment_and_booking_keep_correct_quota(app, seed, delta, 
     assert sorted([booking_status, adjustment_status]) == [303, 303 if delta > 0 else 409]
     assert scalar(seed, "SELECT remaining_slots FROM schedules WHERE id = 2") == final_slots
     assert scalar(seed, "SELECT COUNT(*) FROM registrations WHERE schedule_id = 2") == int(booking_status == 303)
+
+
+def test_two_patients_racing_for_last_slot_cannot_oversell(app, seed):
+    barrier = Barrier(2)
+
+    def submit(patient_id):
+        with app.test_client() as client:
+            assert client.get("/?schedule=2").status_code == 200
+            token = csrf_token(client)
+            barrier.wait(timeout=10)
+            return client.post(
+                "/registrations",
+                data={"csrf_token": token, "schedule": 2, "patient_id": patient_id},
+            ).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(submit, 1)
+        second = pool.submit(submit, 2)
+        assert sorted([first.result(timeout=20), second.result(timeout=20)]) == [303, 409]
+
+    assert scalar(seed, "SELECT remaining_slots FROM schedules WHERE id = 2") == 0
+    assert scalar(seed, "SELECT COUNT(*) FROM registrations WHERE schedule_id = 2") == 1
+
+
+@pytest.mark.parametrize(("patient_id", "status"), [(1, 409), (999999, 400)])
+def test_booking_insert_failure_rolls_back_slot_decrement(client, seed, patient_id, status):
+    assert client.get("/?schedule=1").status_code == 200
+    form = {"csrf_token": csrf_token(client), "schedule": 1}
+    assert client.post("/registrations", data={**form, "patient_id": 1}).status_code == 303
+    assert client.post("/registrations", data={**form, "patient_id": patient_id}).status_code == status
+
+    assert scalar(seed, "SELECT remaining_slots FROM schedules WHERE id = 1") == 2
+    assert scalar(seed, "SELECT COUNT(*) FROM registrations WHERE schedule_id = 1") == 1
