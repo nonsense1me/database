@@ -1,12 +1,13 @@
 -- Course demo data. Import into a database dedicated to this project.
 START TRANSACTION;
 
-INSERT INTO departments (name) VALUES ('全科医学科'), ('骨科'), ('眼科')
+INSERT INTO departments (name) VALUES ('全科医学科'), ('骨科'), ('眼科'), ('儿科'), ('皮肤科')
 ON DUPLICATE KEY UPDATE id = departments.id;
 
 SET @general = (SELECT id FROM departments WHERE name = '全科医学科');
 SET @orthopedics = (SELECT id FROM departments WHERE name = '骨科');
 SET @ophthalmology = (SELECT id FROM departments WHERE name = '眼科');
+SET @pediatrics = (SELECT id FROM departments WHERE name = '儿科');
 
 INSERT INTO doctors (name, title, department_id)
 SELECT demo.name, demo.title, demo.department_id
@@ -21,6 +22,12 @@ WHERE NOT EXISTS (
     WHERE d.department_id = demo.department_id AND d.name = demo.name
 )
 ORDER BY demo.position;
+
+-- Keep the doctor available for the department-transfer demo without adding a schedule.
+-- A reseed also preserves a transfer that has already been made in the demo.
+INSERT INTO doctors (name, title, department_id)
+SELECT '孟夏', '住院医师', @pediatrics
+WHERE NOT EXISTS (SELECT 1 FROM doctors AS d WHERE d.name = '孟夏');
 
 SET @chen = (SELECT MIN(id) FROM doctors WHERE department_id = @general AND name = '陈宁');
 SET @zhou = (SELECT MIN(id) FROM doctors WHERE department_id = @general AND name = '周晴');

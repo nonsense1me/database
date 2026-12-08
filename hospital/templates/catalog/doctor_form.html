@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% set heading = '编辑医生' if doctor else '新增医生' %}
+{% set department_locked = doctor and doctor.schedule_count > 0 %}
+{% block title %}{{ heading }} · 医院挂号系统{% endblock %}
+{% block content %}
+<div class="page-heading">
+    <h1>{{ heading }}</h1>
+    {% if doctor %}
+        <p>医生编号 {{ doctor.id }}。排班和挂号记录通过这个编号关联医生，改姓名或职称不影响它们。</p>
+    {% else %}
+        <p>新增后，这位医生会出现在挂号页的医生筛选里，排班模块也可以为其安排出诊。</p>
+    {% endif %}
+</div>
+
+{% if errors %}
+    <p class="notice notice-error" role="alert">没有保存，请按下面的提示修改后重试。</p>
+{% endif %}
+
+<section class="panel form-panel" aria-label="{{ heading }}">
+    {% if departments %}
+        <form method="post"
+              action="{{ url_for('catalog.edit_doctor', doctor_id=doctor.id) if doctor else url_for('catalog.new_doctor') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <div class="field">
+                <label for="name">医生姓名<span class="required" aria-hidden="true">*</span>
+                    <input id="name" name="name" type="text" maxlength="{{ max_length }}" required
+                           placeholder="例如：陈宁" value="{{ values.name }}"
+                           {% if errors.name %}aria-invalid="true" aria-describedby="name-error"{% endif %}>
+                </label>
+                {% if errors.name %}
+                    <p class="field-error" id="name-error">{{ errors.name }}</p>
+                {% endif %}
+            </div>
+            <div class="field">
+                <label for="title">职称<span class="required" aria-hidden="true">*</span>
+                    <input id="title" name="title" type="text" maxlength="{{ max_length }}" required
+                           list="title-options" placeholder="例如：主治医师" value="{{ values.title }}"
+                           {% if errors.title %}aria-invalid="true" aria-describedby="title-error"{% endif %}>
+                </label>
+                <datalist id="title-options">
+                    {% for title in titles %}
+                        <option value="{{ title }}"></option>
+                    {% endfor %}
+                </datalist>
+                {% if errors.title %}
+                    <p class="field-error" id="title-error">{{ errors.title }}</p>
+                {% endif %}
+                <p class="field-hint">可以从常用职称里选，也可以自己填写，最多 {{ max_length }} 个字。</p>
+            </div>
+            <div class="field">
+                {% if department_locked %}
+                    <label for="department_display">所属科室
+                        <select id="department_display" disabled aria-describedby="department-hint">
+                            <option>{{ doctor.department_name }}</option>
+                        </select>
+                    </label>
+                    <input type="hidden" name="department_id" value="{{ doctor.department_id }}">
+                {% else %}
+                    <label for="department_id">所属科室<span class="required" aria-hidden="true">*</span>
+                        <select id="department_id" name="department_id" required aria-describedby="department-hint">
+                            <option value="">请选择科室</option>
+                            {% for department in departments %}
+                                <option value="{{ department.id }}" {% if department.id == values.department_id %}selected{% endif %}>{{ department.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </label>
+                {% endif %}
+                {% if errors.department_id %}
+                    <p class="field-error">{{ errors.department_id }}</p>
+                {% endif %}
+                {% if department_locked %}
+                    <p class="field-hint" id="department-hint">这位医生已有 {{ doctor.schedule_count }} 条排班，暂不允许更换科室：排班和挂号记录是通过医生找到科室的，更换后这些记录会被算到新科室名下。姓名和职称可以正常修改。</p>
+                {% else %}
+                    <p class="field-hint" id="department-hint">请确认科室选对了：医生有了排班以后就不能再换科室。</p>
+                {% endif %}
+            </div>
+            <div class="actions">
+                <button class="button button-primary button-inline" type="submit">保存</button>
+                <a class="button button-secondary" href="{{ url_for('catalog.list_doctors') }}">取消</a>
+            </div>
+        </form>
+    {% else %}
+        <p class="muted">还没有科室。医生必须属于一个科室，请先新增科室。</p>
+        <div class="actions">
+            <a class="button button-secondary" href="{{ url_for('catalog.new_department') }}">新增科室</a>
+        </div>
+    {% endif %}
+</section>
+{% endblock %}
