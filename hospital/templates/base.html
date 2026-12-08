@@ -16,6 +16,8 @@
             <nav class="site-nav" aria-label="主导航">
                 <a href="{{ url_for('index') }}"
                    {% if request.endpoint == 'index' %}aria-current="page"{% endif %}>预约挂号</a>
+                <a href="{{ url_for('schedules.directory') }}"
+                   {% if request.blueprint == 'schedules' %}aria-current="page"{% endif %}>排班管理</a>
                 <a href="{{ url_for('patients.directory') }}"
                    {% if request.blueprint == 'patients' %}aria-current="page"{% endif %}>患者管理</a>
                 <a href="{{ url_for('records.list_records') }}"

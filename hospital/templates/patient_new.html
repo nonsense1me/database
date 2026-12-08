@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}新增患者 · 医院挂号系统{% endblock %}
 {% block content %}
-<div class="page-heading patient-page-heading">
+<div class="page-heading page-heading-with-action">
     <h1 id="new-patient-heading">新增患者</h1>
     <a class="button button-secondary"
        href="{{ url_for('index', _anchor='booking-heading', **booking) }}">返回原排班</a>

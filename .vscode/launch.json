@@ -1,0 +1,31 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "医院挂号系统：启动 Flask",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+      "module": "flask",
+      "cwd": "${workspaceFolder}",
+      "args": ["--app", "hospital", "run", "--no-reload", "--no-debugger"],
+      "console": "integratedTerminal",
+      "jinja": true,
+      "env": {
+        "MYSQL_HOST": "127.0.0.1",
+        "MYSQL_PORT": "3306",
+        "MYSQL_DATABASE": "hospital_registration",
+        "MYSQL_USER": "hospital_app",
+        "MYSQL_PASSWORD": "${input:hospitalMysqlPassword}"
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "id": "hospitalMysqlPassword",
+      "type": "promptString",
+      "description": "请输入 hospital_app 的 MySQL 密码",
+      "password": true
+    }
+  ]
+}

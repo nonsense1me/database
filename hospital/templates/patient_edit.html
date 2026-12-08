@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}编辑患者 · 医院挂号系统{% endblock %}
 {% block content %}
-<div class="page-heading patient-page-heading">
+<div class="page-heading page-heading-with-action">
     <h1>编辑患者</h1>
     <a class="button button-secondary" href="{{ url_for('patients.directory') }}">返回患者列表</a>
 </div>
@@ -17,7 +17,7 @@
             <div><dt>患者编号</dt><dd>{{ patient.id }}</dd></div>
             <div><dt>当前证件号</dt><dd>{{ patient.masked_identity_number }}</dd></div>
         </dl>
-        <form class="patient-form" method="post"
+        <form class="detail-form" method="post"
               action="{{ url_for('patients.edit', patient_id=patient.id) }}" autocomplete="off">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <label for="name">姓名
