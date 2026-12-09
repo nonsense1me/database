@@ -24,11 +24,9 @@ app = create_app()
 BARRIER = threading.Barrier(2)
 
 
-def ensure_patient(index):
-    identity = "DEMOEV%010d" % index
-    row = db.fetch_one("SELECT id FROM patients WHERE identity_number = %s", (identity,))
-    if row:
-        return row["id"]
+def new_patient(index):
+    """每次运行都新建患者，保证脚本可重复执行，不受历史挂号影响。"""
+    identity = "DEMOEV" + uuid.uuid4().hex[:10].upper()
     connection = db.get_db()
     with connection.cursor() as cursor:
         cursor.execute(
@@ -48,6 +46,14 @@ def ensure_schedule(doctor_id, offset, slot, slots):
     if existing:
         return existing["id"], visit
     return db.create_schedule(doctor_id, visit, slots, slot), visit
+
+
+def with_slots(schedule_id, slots):
+    """把排班余号设成固定值，保证脚本可重复执行。"""
+    connection = db.get_db()
+    with connection.cursor() as cursor:
+        cursor.execute("UPDATE schedules SET remaining_slots = %s WHERE id = %s", (slots, schedule_id))
+        connection.commit()
 
 
 def in_thread(func, *args):
@@ -72,7 +78,7 @@ def main():
             "WHERE st.status = 'active' AND d.can_schedule ORDER BY d.id LIMIT 1"
         )
         doctor_id = doctor["id"]
-        p1, p2, p3 = (ensure_patient(i) for i in (1, 2, 3))
+        p1, p2, p3 = (new_patient(i) for i in (1, 2, 3))
 
     # ---------------- A3：并发抢最后一号 ----------------
     with app.app_context():
@@ -81,6 +87,10 @@ def main():
         with db.get_db().cursor() as cursor:
             cursor.execute("UPDATE schedules SET remaining_slots = 1 WHERE id = %s", (schedule_id,))
             db.get_db().commit()
+
+        before_booked = db.fetch_one(
+            "SELECT COUNT(*) c FROM registrations WHERE schedule_id=%s AND status='booked'", (schedule_id,)
+        )["c"]
 
     def book_a():
         BARRIER.wait(timeout=10)
@@ -99,9 +109,10 @@ def main():
     a, b = race(book_a, book_b)
     with app.app_context():
         slots = db.fetch_one("SELECT remaining_slots FROM schedules WHERE id=%s", (schedule_id,))["remaining_slots"]
-        booked = db.fetch_one(
+        booked_now = db.fetch_one(
             "SELECT COUNT(*) c FROM registrations WHERE schedule_id=%s AND status='booked'", (schedule_id,)
         )["c"]
+        booked = booked_now - before_booked  # 只统计本次运行新增的有效挂号
     results["cases"]["A3"] = {
         "title": "并发抢最后一个号",
         "attempts": [a, b],
@@ -114,6 +125,7 @@ def main():
     # ---------------- A4：并发退号只返一次 ----------------
     with app.app_context():
         schedule_id2, _ = ensure_schedule(doctor_id, 7, "AM", 5)
+        with_slots(schedule_id2, 5)
         registration_id = db.create_registration(p3, schedule_id2)
         before = db.fetch_one("SELECT remaining_slots FROM schedules WHERE id=%s", (schedule_id2,))["remaining_slots"]
 
@@ -150,7 +162,8 @@ def main():
     # ---------------- A6：并发签到唯一候诊号 ----------------
     with app.app_context():
         schedule_id3, visit3 = ensure_schedule(doctor_id, 8, "AM", 3)
-        reg = db.create_registration(ensure_patient(4), schedule_id3)
+        with_slots(schedule_id3, 3)
+        reg = db.create_registration(new_patient(4), schedule_id3)
         window = datetime.combine(visit3, time(7, 30))
 
     def check_a():
