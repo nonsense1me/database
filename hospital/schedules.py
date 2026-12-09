@@ -12,6 +12,10 @@ SCHEDULE_PATH = "/<int(min=1,max=4294967295):schedule_id>"
 EXPIRED_FORM = "排班表单已失效，请刷新页面后重试。"
 INVALID_DETAILS = "请选择医生，并填写有效的出诊日期。"
 SCHEDULE_NOT_FOUND = "该排班不存在，请返回列表重新选择。"
+LOCKED_SCHEDULE = (
+    "该排班已有挂号记录，不能更换医生或出诊日期；"
+    "如需调整，请新建排班，或先处理相关挂号（余号仍可在此页调整）。"
+)
 
 
 def parse_visit_date(value):
@@ -114,6 +118,18 @@ def edit(schedule_id):
     draft = schedule_form_values()
     if draft["doctor_id"] is None or draft["visit_date"] is None:
         return render_edit(schedule, draft=draft, error=INVALID_DETAILS), 400
+
+    changed = (
+        draft["doctor_id"] != schedule["doctor_id"]
+        or draft["visit_date"] != schedule["visit_date"]
+    )
+    if schedule["has_registrations"] and changed:
+        return render_edit(schedule, draft=draft, error=LOCKED_SCHEDULE), 409
+    if not changed:
+        # 没有实际改动：既不用写库，也不该报错
+        flash("排班信息已保存。")
+        return redirect(url_for("schedules.edit", schedule_id=schedule_id), code=303)
+
     try:
         updated = db.update_schedule(schedule_id, draft["doctor_id"], draft["visit_date"])
     except IntegrityError as error:
@@ -123,12 +139,8 @@ def edit(schedule_id):
         current = db.get_schedule(schedule_id)
         if current is None:
             return render_directory(error=SCHEDULE_NOT_FOUND), 404
-        if current["doctor_id"] != draft["doctor_id"]:
-            return render_edit(
-                current,
-                draft=draft,
-                error="该排班已有挂号记录，不能更换医生。如需调整，请新建排班或先处理相关挂号。",
-            ), 409
+        # 并发窗口：校验之后才出现的挂号，数据库层的条件也把这次修改拦住了
+        return render_edit(current, draft=draft, error=LOCKED_SCHEDULE), 409
 
     flash("排班信息已保存。")
     return redirect(url_for("schedules.edit", schedule_id=schedule_id), code=303)

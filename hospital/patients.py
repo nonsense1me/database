@@ -1,6 +1,7 @@
 import re
 
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+import mysql.connector
+from flask import Blueprint, current_app, flash, redirect, render_template, request, url_for
 from mysql.connector import IntegrityError, errorcode
 
 from . import db
@@ -14,6 +15,10 @@ EXPIRED_FORM = "患者表单已失效，请刷新页面后重试。"
 PATIENT_NOT_FOUND = "患者档案不存在或已删除。"
 IDENTITY_IN_USE = "该证件号已登记，请先查询已有档案。"
 PATIENT_HAS_REGISTRATIONS = "该患者已有挂号记录，无法删除。"
+MISSING_DELETE_GRANT = (
+    "应用账号没有 patients 表的 DELETE 权限，无法删除患者。"
+    "请用 MySQL 管理员执行：GRANT DELETE ON hospital_registration.patients TO 'hospital_app'@'127.0.0.1';"
+)
 
 
 def patient_form_values(*, identity_required):
@@ -135,6 +140,12 @@ def delete(patient_id):
         if error.errno not in (errorcode.ER_ROW_IS_REFERENCED, errorcode.ER_ROW_IS_REFERENCED_2):
             raise
         return render_directory(error=PATIENT_HAS_REGISTRATIONS), 409
+    except mysql.connector.Error as error:
+        # 1142：应用账号没有 patients 表的 DELETE 权限，通常是初始化时漏了第 3 步授权
+        if error.errno == errorcode.ER_TABLEACCESS_DENIED_ERROR:
+            current_app.logger.error("patients 表缺少 DELETE 授权", exc_info=error)
+            return render_directory(error=MISSING_DELETE_GRANT), 503
+        raise
     if not removed:
         return render_directory(error=PATIENT_NOT_FOUND), 404
 

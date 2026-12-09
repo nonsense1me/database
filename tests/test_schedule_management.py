@@ -85,21 +85,51 @@ def test_same_doctor_same_day_is_rejected_on_create_and_edit(client, seed):
     assert scalar(seed, "SELECT visit_date FROM schedules WHERE id = 2") != existing_date
 
 
-def test_edit_schedule_preserves_quota_and_registration_reference(client, seed):
+def test_edit_schedule_with_registration_is_locked(client, seed):
     appointment = book(seed, schedule_id=1)
+    original = row(seed, "SELECT doctor_id, visit_date, remaining_slots FROM schedules WHERE id = 1")
     page = client.get("/schedules/1/edit")
-    assert "已有挂号关联此排班" in page.text
+    assert "医生和出诊日期已锁定" in page.text
     visit_date = next_unused_date(seed)
-    form = {"csrf_token": csrf_token(client), "doctor_id": 3, "visit_date": visit_date, "remaining_slots": 99}
 
-    assert client.post("/schedules/1/edit", data=form).status_code == 303
-    assert client.post("/schedules/1/edit", data=form).status_code == 303
-    assert row(seed, "SELECT doctor_id, visit_date, remaining_slots FROM schedules WHERE id = 1") == {
-        "doctor_id": 3,
-        "visit_date": date.fromisoformat(visit_date),
-        "remaining_slots": 3,
-    }
+    # 换医生会被拒绝
+    assert client.post(
+        "/schedules/1/edit",
+        data={
+            "csrf_token": csrf_token(client),
+            "doctor_id": 3,
+            "visit_date": original["visit_date"].isoformat(),
+        },
+    ).status_code == 409
+    # 换出诊日期同样会被拒绝
+    assert client.post(
+        "/schedules/1/edit",
+        data={"csrf_token": csrf_token(client), "doctor_id": 1, "visit_date": visit_date},
+    ).status_code == 409
+    # 不改这两项时仍可保存（幂等）
+    assert client.post(
+        "/schedules/1/edit",
+        data={
+            "csrf_token": csrf_token(client),
+            "doctor_id": 1,
+            "visit_date": original["visit_date"].isoformat(),
+        },
+    ).status_code == 303
+
+    assert row(seed, "SELECT doctor_id, visit_date, remaining_slots FROM schedules WHERE id = 1") == original
     assert scalar(seed, "SELECT schedule_id FROM registrations WHERE id = %s", (appointment,)) == 1
+
+
+def test_edit_schedule_without_registration_changes_doctor_and_date(client, seed):
+    visit_date = next_unused_date(seed)
+    client.get("/schedules/2/edit")
+    form = {"csrf_token": csrf_token(client), "doctor_id": 4, "visit_date": visit_date}
+
+    assert client.post("/schedules/2/edit", data=form).status_code == 303
+    assert row(seed, "SELECT doctor_id, visit_date FROM schedules WHERE id = 2") == {
+        "doctor_id": 4,
+        "visit_date": date.fromisoformat(visit_date),
+    }
 
 
 def test_adjust_slots_uses_deltas_and_rejects_negative_or_overflow_result(client, seed):

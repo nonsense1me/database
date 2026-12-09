@@ -12,6 +12,9 @@
     </select>
 </label>
 <label for="visit_date">出诊日期
+    {% if lock_doctor %}
+        <input type="hidden" name="visit_date" value="{{ draft.visit_date or '' }}">
+    {% endif %}
     <input class="text-field" type="date" id="visit_date" name="visit_date"
-           value="{{ draft.visit_date or '' }}" required>
+           value="{{ draft.visit_date or '' }}" required{% if lock_doctor %} disabled{% endif %}>
 </label>

@@ -21,7 +21,7 @@
         </dl>
         {% set lock_doctor = schedule.has_registrations %}
         {% if lock_doctor %}
-            <p class="muted">已有挂号关联此排班，医生字段已锁定（挂号要保留挂号时的医生和科室）；出诊日期仍可修改。</p>
+            <p class="muted">已有挂号关联此排班，<strong>医生和出诊日期已锁定</strong>（挂号要保留挂号时的医生、科室与日期）；余号仍可在此页调整。</p>
         {% endif %}
         <form class="detail-form" method="post" action="{{ url_for('schedules.edit', schedule_id=schedule.id) }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
