@@ -139,11 +139,17 @@ def credentials_error(username, password):
 
 
 def insert_account(username, password, role, *, staff_id=None, patient_id=None):
+    insert_account_hash(
+        username, generate_password_hash(password), role, staff_id=staff_id, patient_id=patient_id,
+    )
+
+
+def insert_account_hash(username, password_hash, role, *, staff_id=None, patient_id=None):
     with db.get_db().cursor() as cursor:
         cursor.execute(
             """
             INSERT INTO sys_accounts (staff_id, patient_id, username, password_hash, role)
             VALUES (%s, %s, %s, %s, %s)
             """,
-            (staff_id, patient_id, username.strip(), generate_password_hash(password), role),
+            (staff_id, patient_id, username.strip(), password_hash, role),
         )

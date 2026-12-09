@@ -16,7 +16,8 @@
         <h2 id="patient-entrance">患者预约挂号</h2>
         <p>选择科室、医生和出诊时间。登录后可为本人预约，并查看挂号记录和已完成病历。</p>
         <a class="button button-primary identity-action" href="{{ url_for('auth.login', role='patient') }}">患者登录</a>
-        <p class="muted">首次使用可在挂号窗口开通患者账号。</p>
+        <a class="button button-secondary identity-action" href="{{ url_for('patient_onboarding.register') }}">首次开户</a>
+        <p class="muted">已有档案的患者可到挂号窗口核验并开通账号。</p>
     </section>
     <section class="identity-staff" aria-labelledby="staff-entrance">
         <h2 id="staff-entrance">医院工作人员</h2>

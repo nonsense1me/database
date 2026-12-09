@@ -30,6 +30,7 @@
                         <th scope="col">编号</th>
                         <th scope="col">姓名</th>
                         <th scope="col">证件号</th>
+                        <th scope="col">账号</th>
                         <th scope="col">操作</th>
                     </tr>
                 </thead>
@@ -39,6 +40,7 @@
                             <td>{{ patient.id }}</td>
                             <td>{{ patient.name }}</td>
                             <td>{{ patient.masked_identity_number }}</td>
+                            <td>{{ '待核验' if patient.verification_status == 'online_unverified' else ('已开通' if patient.has_account else '待开通') }}</td>
                             <td>
                                 <a class="button button-secondary button-small"
                                    href="{{ url_for('patients.edit', patient_id=patient.id) }}"

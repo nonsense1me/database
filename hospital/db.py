@@ -80,6 +80,10 @@ class RegistrationNotFound(Exception):
     """The registration id does not exist."""
 
 
+class UnverifiedPatientLimit(Exception):
+    """A patient awaiting verification already has a booked appointment."""
+
+
 class DuplicateMedicalRecord(Exception):
     """The registration already has a medical record."""
 
@@ -110,7 +114,8 @@ def fetch_all(sql, parameters=()):
 def list_patients(query):
     return fetch_all(
         f"""
-        SELECT p.id, p.name, {MASKED_PATIENT_IDENTITY}
+        SELECT p.id, p.name, p.verification_status, {MASKED_PATIENT_IDENTITY},
+               EXISTS (SELECT 1 FROM sys_accounts AS a WHERE a.patient_id = p.id) AS has_account
         FROM patients AS p
         WHERE LOCATE(%s, p.name) > 0 OR %s = ''
         ORDER BY p.id
@@ -122,7 +127,7 @@ def list_patients(query):
 def get_patient(patient_id):
     rows = fetch_all(
         f"""
-        SELECT p.id, p.name, {MASKED_PATIENT_IDENTITY},
+        SELECT p.id, p.name, p.verification_status, {MASKED_PATIENT_IDENTITY},
                EXISTS (SELECT 1 FROM registrations AS r WHERE r.patient_id = p.id)
                    AS has_registrations,
                EXISTS (SELECT 1 FROM sys_accounts AS a WHERE a.patient_id = p.id) AS has_account
@@ -145,6 +150,19 @@ def update_patient(patient_id, name, identity_number):
             (name, identity_number or None, patient_id),
         )
         return cursor.rowcount
+
+
+def verify_online_patient(patient_id, identity_number, phone_number):
+    with get_db().cursor() as cursor:
+        cursor.execute(
+            """
+            UPDATE patients SET verification_status = 'verified'
+            WHERE id = %s AND verification_status = 'online_unverified'
+              AND identity_number = %s AND phone_number = %s
+            """,
+            (patient_id, identity_number, phone_number),
+        )
+        return cursor.rowcount == 1
 
 
 def delete_patient(patient_id):
@@ -373,6 +391,17 @@ def create_registration(patient_id, schedule_id):
             raise BookingWindowClosed(window_error)
         enforce_booking_limits(cursor, patient_id, schedule, now)
         doctor = eligible_doctor(cursor, schedule["doctor_id"], schedule["department_id"])
+        # Different schedules do not share a row lock. This patient lock serializes
+        # the verification check and limit across any schedules they try to book.
+        cursor.execute("SELECT verification_status FROM patients WHERE id = %s FOR UPDATE", (patient_id,))
+        patient = cursor.fetchone()
+        if patient and patient["verification_status"] == "online_unverified":
+            cursor.execute(
+                "SELECT id FROM registrations WHERE patient_id = %s AND status = 'booked' LIMIT 1 FOR SHARE",
+                (patient_id,),
+            )
+            if cursor.fetchone():
+                raise UnverifiedPatientLimit
         cursor.execute(
             """
             UPDATE schedules SET remaining_slots = remaining_slots - 1

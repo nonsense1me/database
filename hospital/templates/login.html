@@ -6,9 +6,15 @@
     <div class="page-heading">
         <a href="{{ url_for('landing') }}">返回选择身份</a>
         <h1>{{ login_title }}</h1>
-        {% if role == 'patient' %}<p>请使用挂号窗口为本人开通的患者账号。</p>{% endif %}
+        {% if role == 'patient' %}
+            <p>请使用本人的患者账号。</p>
+            <a href="{{ url_for('patient_onboarding.register') }}">首次开户</a>
+        {% endif %}
     </div>
     <section class="panel booking-panel">
+        {% for message in get_flashed_messages() %}
+            <p class="notice" role="status">{{ message }}</p>
+        {% endfor %}
         {% if error %}<p class="notice notice-error" role="alert">{{ error }}</p>{% endif %}
         <form class="detail-form" method="post">
             <input type="hidden" name="csrf_token" value="{{ form_csrf_token() }}">

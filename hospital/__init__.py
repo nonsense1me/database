@@ -8,7 +8,7 @@ from mysql.connector import errorcode
 from . import auth, db, portal, records, registrations, schedules, staff
 from .catalog import bp as catalog_blueprint
 from .forms import booking_context, csrf_token, read_id, require_csrf
-from .patients import patients_blueprint
+from .patients import patient_onboarding, patients_blueprint
 
 
 def create_app():
@@ -35,6 +35,7 @@ def create_app():
         role_labels=auth.ROLE_LABELS, role_home=auth.ROLE_HOME,
     )
     app.register_blueprint(patients_blueprint)
+    app.register_blueprint(patient_onboarding)
     app.register_blueprint(records.bp)
     app.register_blueprint(schedules.bp)
     app.register_blueprint(catalog_blueprint)
@@ -73,6 +74,8 @@ def create_app():
 
         try:
             registration_id = db.create_registration(patient_id, schedule_id)
+        except db.UnverifiedPatientLimit:
+            return render_booking_page(form, error="待核验患者最多保留一笔未就诊预约，请到挂号窗口核验。"), 409
         except db.ScheduleUnavailable:
             return render_booking_page(form, error="该排班已约满、已过期或不存在，请重新选择。"), 409
         except db.BookingWindowClosed as error:
@@ -115,6 +118,10 @@ def render_booking_page(values, *, error=None):
     schedules = db.list_schedules(department_id, doctor_id)
     selected_schedule = next((slot for slot in schedules if slot["id"] == schedule_id), None)
     patient_view = g.account["role"] == "patient"
+    needs_verification = False
+    if patient_view:
+        patient = db.get_patient(g.account["patient_id"])
+        needs_verification = bool(patient and patient["verification_status"] == "online_unverified")
     patients = []
     if not patient_view and selected_schedule and selected_schedule["remaining_slots"] > 0:
         patients = db.fetch_all("SELECT id, name FROM patients ORDER BY id")
@@ -128,6 +135,7 @@ def render_booking_page(values, *, error=None):
         selected_schedule=selected_schedule,
         patients=patients,
         patient_view=patient_view,
+        needs_verification=needs_verification,
         booking_endpoint="patient_booking" if patient_view else "index",
         selected_patient_id=read_id(values, "patient_id"),
         csrf_token=csrf_token(),

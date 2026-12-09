@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS patients (
     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(60) NOT NULL,
     identity_number CHAR(18) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    phone_number VARCHAR(16) CHARACTER SET ascii,
+    verification_status ENUM('verified', 'online_unverified') NOT NULL DEFAULT 'verified',
     CONSTRAINT uq_patients_identity_number UNIQUE (identity_number)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

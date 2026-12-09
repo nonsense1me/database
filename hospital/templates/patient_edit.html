@@ -6,6 +6,9 @@
     <a class="button button-secondary" href="{{ url_for('patients.directory') }}">返回患者列表</a>
 </div>
 
+{% for message in get_flashed_messages() %}
+    <p class="notice notice-success" role="status">{{ message }}</p>
+{% endfor %}
 {% if error %}
     <p class="notice notice-error" role="alert">{{ error }}</p>
 {% endif %}
@@ -36,9 +39,22 @@
     <aside class="patient-actions">
         <section class="panel booking-panel" aria-labelledby="patient-account-heading">
             <h2 id="patient-account-heading">患者账号</h2>
-            {% if patient.has_account %}
+            {% if patient.verification_status == 'online_unverified' %}
+                <p class="muted">线上账号待核验。请当面核对患者证件，并核对本人使用的登记联系方式。</p>
+                <form class="detail-form" method="post" action="{{ url_for('patients.verify', patient_id=patient.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <label>核对证件号
+                        <input class="text-field" name="identity_number" maxlength="18" autocomplete="off" required>
+                    </label>
+                    <label>核对联系电话
+                        <input class="text-field" name="phone_number" type="tel" maxlength="16" autocomplete="off" required>
+                    </label>
+                    <button class="button button-secondary" type="submit">确认已核验</button>
+                </form>
+            {% elif patient.has_account %}
                 <p class="muted">已开通患者自助挂号账号。</p>
             {% else %}
+                <p class="muted">患者档案已建立，账号待开通。</p>
                 <a class="button button-secondary" href="{{ url_for('patients.create_account', patient_id=patient.id) }}">开通患者账号</a>
             {% endif %}
         </section>
