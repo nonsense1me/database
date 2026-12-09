@@ -9,6 +9,7 @@ import mysql.connector
 from flask import (
     Blueprint,
     flash,
+    g,
     redirect,
     render_template,
     request,
@@ -17,9 +18,11 @@ from flask import (
 from mysql.connector import errorcode
 
 from . import db
+from .auth import roles_required
 from .forms import csrf_token, require_csrf
 
 bp = Blueprint("records", __name__)
+bp.before_request(roles_required("doctor")(lambda: None))
 
 TEXT_MAX_LENGTH = 2000
 MAX_ID = 4_294_967_295
@@ -63,8 +66,8 @@ def read_id(values, name):
 def list_records():
     registration_id = read_id(request.args, "registration")
     patient_name = (request.args.get("patient") or "").strip()[:MAX_QUERY_NAME_LENGTH]
-    records = db.list_medical_records(registration_id, patient_name or None)
-    pending, pending_total = db.list_registrations_without_record()
+    records = db.list_medical_records(registration_id, patient_name or None, doctor_id=g.account["doctor_id"])
+    pending, pending_total = db.list_registrations_without_record(doctor_id=g.account["doctor_id"])
     return render_template(
         "records/list.html",
         records=records,
@@ -84,7 +87,7 @@ def record_for_registration(registration_id):
         require_csrf(CSRF_EXPIRED_MESSAGE)
 
         values, errors = parse_record_form(request.form)
-        registration = db.get_registration(registration_id)
+        registration = db.get_registration(registration_id, doctor_id=g.account["doctor_id"])
         if registration is None:
             return render_record_error("挂号单不存在，可能已被删除。", 404)
         if errors:
@@ -92,10 +95,12 @@ def record_for_registration(registration_id):
 
         try:
             record_id = db.create_medical_record(
-                registration_id, values["diagnosis"], values["prescription"]
+                registration_id, values["diagnosis"], values["prescription"], doctor_id=g.account["doctor_id"]
             )
         except db.RegistrationNotFound:
             return render_record_error("挂号单不存在，可能已被删除。", 404)
+        except (db.RegistrationClosed, db.ScheduleUnavailable):
+            return render_record_error("挂号状态或医生接诊资格已变更，无法录入病历。", 409)
         except db.DuplicateMedicalRecord:
             return render_record_page(registration, error=duplicate_message(), status=409)
         except mysql.connector.IntegrityError as error:
@@ -111,7 +116,7 @@ def record_for_registration(registration_id):
             code=303,
         )
 
-    registration = db.get_registration(registration_id)
+    registration = db.get_registration(registration_id, doctor_id=g.account["doctor_id"])
     if registration is None:
         return render_record_error("挂号单不存在，可能已被删除。", 404)
     return render_record_page(registration)

@@ -19,14 +19,13 @@
         <dl class="booking-summary">
             <div><dt>排班编号</dt><dd>{{ schedule.id }}</dd></div>
         </dl>
-        {% set lock_doctor = schedule.has_registrations %}
-        {% if lock_doctor %}
-            <p class="muted">已有挂号关联此排班，<strong>医生和出诊日期已锁定</strong>（挂号要保留挂号时的医生、科室与日期）；余号仍可在此页调整。</p>
+        {% if schedule.has_registrations %}
+            <p class="muted">已有有效挂号，医生、日期和时段已锁定。可在下方调整余号。</p>
         {% endif %}
         <form class="detail-form" method="post" action="{{ url_for('schedules.edit', schedule_id=schedule.id) }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             {% include "schedules/fields.html" %}
-            <button class="button button-primary" type="submit">保存修改</button>
+            {% if not schedule.has_registrations %}<button class="button button-primary" type="submit">保存修改</button>{% endif %}
         </form>
     </section>
 

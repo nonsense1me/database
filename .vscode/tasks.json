@@ -5,7 +5,7 @@
       "label": "医院挂号系统：首次初始化数据库",
       "type": "process",
       "command": "${workspaceFolder}/.venv/Scripts/python.exe",
-      "args": ["${workspaceFolder}/.vscode/setup_database.py"],
+      "args": ["${workspaceFolder}/.vscode/setup_database.py", "--seed"],
       "options": {
         "cwd": "${workspaceFolder}",
         "env": { "MYSQL_PORT": "3306" }

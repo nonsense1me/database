@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}{{ '编辑职工' if employee else '新增职工' }} · 医院挂号系统{% endblock %}
+{% block content %}
+<div class="page-heading page-heading-with-action">
+    <h1>{{ '编辑职工' if employee else '新增职工' }}</h1>
+    <a class="button button-secondary" href="{{ url_for('staff.directory') }}">返回职工列表</a>
+</div>
+<section class="panel booking-panel">
+    {% if error %}<p class="notice notice-error" role="alert">{{ error }}</p>{% endif %}
+    <form class="detail-form" method="post">
+        <input type="hidden" name="csrf_token" value="{{ form_csrf_token() }}">
+        <label>工号 <input class="text-field" name="staff_no" value="{{ values.staff_no or '' }}" maxlength="32" required></label>
+        <label>姓名 <input class="text-field" name="name" value="{{ values.name or '' }}" maxlength="60" required></label>
+        <label>证件号{% if employee %}（{{ employee.masked_identity_number }}，留空保留）{% endif %}
+            <input class="text-field" name="id_card" maxlength="18" {% if not employee %}required{% endif %}></label>
+        <label>科室<select name="department_id" required>
+            <option value="">请选择科室</option>
+            {% for dept in departments %}
+            <option value="{{ dept.id }}" {% if dept.id == values.department_id %}selected{% endif %}>{{ dept.name }}</option>
+            {% endfor %}
+        </select></label>
+        {% for field, title, options in [('staff_category', '岗位', categories), ('employment_type', '用工类型', employment), ('status', '状态', statuses)] %}
+        <label>{{ title }}<select name="{{ field }}">
+            {% for value, label in options.items() %}
+            <option value="{{ value }}" {% if values[field] == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select></label>
+        {% endfor %}
+        <label>职称 <input class="text-field" name="title" maxlength="60" value="{{ values.title or '' }}" required></label>
+        <fieldset>
+            <legend>医生资料</legend>
+            <label>执业证号 <input class="text-field" name="license_no" maxlength="40" value="{{ values.license_no or '' }}"></label>
+            <label>挂号费（元） <input class="text-field" name="registration_fee" type="number" min="0" max="999999.99" step="0.01" value="{{ values.registration_fee if values.registration_fee else '0.00' }}"></label>
+            <label><input name="can_schedule" type="checkbox" value="1" {% if values.can_schedule %}checked{% endif %}> 允许独立排班与接诊</label>
+            <p class="muted">此栏适用于医类岗位，规培生和实习生无独立排班和接诊权限。</p>
+        </fieldset>
+        <button class="button button-primary" type="submit">保存</button>
+    </form>
+</section>
+{% endblock %}

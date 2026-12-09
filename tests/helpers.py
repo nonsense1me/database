@@ -1,18 +1,26 @@
 """Shared helpers for the medical record test suite."""
 import os
+import re
 
 import mysql.connector
+from werkzeug.security import generate_password_hash
+
+TEST_PASSWORD = "course-test-pass"
+TEST_PASSWORD_HASH = generate_password_hash(TEST_PASSWORD)
+ACCOUNT_IDS = {"doctor": 1, "doctor2": 2, "admin": 11, "registrar": 12}
 
 TEST_DATABASE = os.environ.get("TEST_MYSQL_DATABASE", "hospital_registration_test")
-REPOSITORY_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SCHEMA_FILE = os.path.join(REPOSITORY_ROOT, "sql", "schema.sql")
+if re.fullmatch(r"[A-Za-z0-9_]+_test", TEST_DATABASE) is None:
+    raise ValueError("TEST_MYSQL_DATABASE 必须是名称以 _test 结尾的独立测试库。")
 
 TABLES_IN_DELETE_ORDER = (
     "medical_records",
     "registrations",
     "schedules",
+    "sys_accounts",
     "patients",
     "doctors",
+    "staff",
     "departments",
 )
 
@@ -55,17 +63,10 @@ def connect(database=TEST_DATABASE):
     )
 
 
-def schema_text():
-    with open(SCHEMA_FILE, encoding="utf-8") as handle:
-        return handle.read()
-
-
 def clear(conn):
     with conn.cursor() as cursor:
-        cursor.execute("SET FOREIGN_KEY_CHECKS = 0")
         for table in TABLES_IN_DELETE_ORDER:
             cursor.execute("DELETE FROM {}".format(table))
-        cursor.execute("SET FOREIGN_KEY_CHECKS = 1")
 
 
 def seed_base_data(conn, visit_dates):
@@ -75,16 +76,35 @@ def seed_base_data(conn, visit_dates):
             "INSERT INTO departments (id, name) VALUES (%s, %s)", DEPARTMENTS
         )
         cursor.executemany(
-            "INSERT INTO doctors (id, name, title, department_id) VALUES (%s, %s, %s, %s)",
-            DOCTORS,
+            """
+            INSERT INTO staff (id, staff_no, name, title, department_id, staff_category, employment_type)
+            VALUES (%s, %s, %s, %s, %s, 'doctor', 'contract')
+            """,
+            [(i, f"D{i:03}", name, title, dept) for i, name, title, dept in DOCTORS],
+        )
+        cursor.executemany(
+            "INSERT INTO doctors (id, staff_id, registration_fee) VALUES (%s, %s, 25.00)",
+            [(i, i) for i, *_ in DOCTORS],
+        )
+        cursor.execute("""
+            INSERT INTO staff (id, staff_no, name, title, department_id, staff_category, employment_type) VALUES
+            (11, 'A011', '管理员', '主任', 1, 'administration', 'contract'),
+            (12, 'A012', '挂号员', '职员', 1, 'administration', 'contract')
+        """)
+        cursor.executemany(
+            "INSERT INTO sys_accounts (id, staff_id, username, password_hash, role) VALUES (%s, %s, %s, %s, %s)",
+            [(i, i, name, TEST_PASSWORD_HASH, role) for i, name, role in (
+                (1, "doctor", "doctor"), (2, "doctor2", "doctor"),
+                (11, "admin", "admin"), (12, "registrar", "registrar"),
+            )],
         )
         cursor.executemany(
             "INSERT INTO patients (id, name, identity_number) VALUES (%s, %s, %s)",
             PATIENTS,
         )
         cursor.executemany(
-            "INSERT INTO schedules (id, visit_date, remaining_slots, doctor_id) VALUES (%s, %s, %s, %s)",
-            visit_dates,
+            "INSERT INTO schedules (id, visit_date, remaining_slots, doctor_id, department_id) VALUES (%s, %s, %s, %s, %s)",
+            [(*schedule, DOCTORS[schedule[3] - 1][3]) for schedule in visit_dates],
         )
 
 
@@ -136,6 +156,13 @@ def row(conn, sql, parameters=()):
     with conn.cursor(dictionary=True) as cursor:
         cursor.execute(sql, parameters)
         return cursor.fetchone()
+
+
+def use_account(client, username):
+    """Authenticate the test session using a fixture account."""
+    with client.session_transaction() as session:
+        session["account_id"] = ACCOUNT_IDS[username]
+    return client
 
 
 def csrf_token(client):

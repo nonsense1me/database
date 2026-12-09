@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}选择身份 · 医院挂号系统{% endblock %}
+{% block content %}
+<div class="page-heading identity-heading">
+    <h1>选择身份</h1>
+    {% if g.account %}
+        <p>当前以{{ role_labels[g.account.role] }}身份登录。</p>
+        <a class="button button-primary identity-action" href="{{ url_for(role_home[g.account.role]) }}">返回工作台</a>
+    {% else %}
+        <p>选择入口，登录后进入对应的工作台。</p>
+    {% endif %}
+</div>
+{% if not g.account %}
+<div class="identity-layout">
+    <section class="identity-patient panel" aria-labelledby="patient-entrance">
+        <h2 id="patient-entrance">患者预约挂号</h2>
+        <p>选择科室、医生和出诊时间。登录后可为本人预约，并查看挂号记录和已完成病历。</p>
+        <a class="button button-primary identity-action" href="{{ url_for('auth.login', role='patient') }}">患者登录</a>
+        <p class="muted">首次使用可在挂号窗口开通患者账号。</p>
+    </section>
+    <section class="identity-staff" aria-labelledby="staff-entrance">
+        <h2 id="staff-entrance">医院工作人员</h2>
+        {% for role, copy in [
+            ('registrar', '患者建档、窗口挂号与退号'),
+            ('doctor', '查看本人待诊名单、录入病历'),
+            ('admin', '维护职工、科室和排班')
+        ] %}
+            <a class="panel identity-role" href="{{ url_for('auth.login', role=role) }}">
+                <span><strong>{{ role_labels[role] }}</strong><span class="identity-description">{{ copy }}</span></span>
+                <span class="identity-arrow" aria-hidden="true">→</span>
+            </a>
+        {% endfor %}
+    </section>
+</div>
+{% endif %}
+{% endblock %}

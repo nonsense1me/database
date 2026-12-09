@@ -6,58 +6,19 @@ confirm that a second record is refused.
 
     .\.venv\Scripts\python.exe scripts\smoke_medical_record.py
 
-Requires a running app (BASE_URL) and a seeded database. Every run consumes one
-slot from the chosen schedule, so re-run `flask --app hospital init-db --seed`
-when the demo data runs out.
+Requires a running app, seeded data, a registrar and a doctor account.
+Every run consumes one slot from the doctor's schedule.
 """
-import http.cookiejar
 import os
 import re
 import sys
-import urllib.error
-import urllib.parse
-import urllib.request
 
 import mysql.connector
 
-BASE_URL = os.environ.get("BASE_URL", "http://127.0.0.1:5000").rstrip("/")
-CSRF_PATTERN = re.compile(r'name="csrf_token" value="([^"]+)"')
+from smoke_session import Session
+
+
 FORM_PATTERN = re.compile(r'<textarea[^>]*name="diagnosis"')
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, request, response, code, message, headers, new_url):
-        return None
-
-
-class Session:
-    def __init__(self):
-        self.opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
-            NoRedirect(),
-        )
-
-    def get(self, path):
-        return self._request(path)
-
-    def post(self, path, data):
-        payload = urllib.parse.urlencode(data).encode("utf-8")
-        return self._request(path, payload)
-
-    def _request(self, path, payload=None):
-        request = urllib.request.Request(BASE_URL + path, data=payload)
-        try:
-            with self.opener.open(request, timeout=15) as response:
-                return response.status, response.read().decode("utf-8")
-        except urllib.error.HTTPError as error:
-            return error.code, error.read().decode("utf-8")
-
-    def csrf_token(self, path):
-        status, body = self.get(path)
-        assert status == 200, "GET {} returned {}".format(path, status)
-        match = CSRF_PATTERN.search(body)
-        assert match, "no CSRF token in {}".format(path)
-        return match.group(1)
 
 
 def db():
@@ -79,19 +40,25 @@ def one(conn, sql, args=()):
 
 
 def main():
+    registrar = Session().login("registrar")
+    session = Session().login("doctor")
     conn = db()
     slot = one(
         conn,
         """
         SELECT s.id, s.visit_date, s.remaining_slots,
-               d.name AS doctor_name, dept.name AS department_name
+               st.name AS doctor_name, dept.name AS department_name
         FROM schedules AS s
         JOIN doctors AS d ON d.id = s.doctor_id
-        JOIN departments AS dept ON dept.id = d.department_id
-        WHERE s.visit_date >= CURRENT_DATE AND s.remaining_slots > 0
+        JOIN staff AS st ON st.id = d.staff_id
+        JOIN sys_accounts AS a ON a.staff_id = st.id AND a.username = %s
+        JOIN departments AS dept ON dept.id = s.department_id
+        WHERE dept.status = 'active' AND st.department_id = s.department_id
+          AND s.visit_date >= CURRENT_DATE AND s.remaining_slots > 0
         ORDER BY s.visit_date, s.id
         LIMIT 1
         """,
+        (os.environ["SMOKE_DOCTOR_USERNAME"],),
     )
     if slot is None:
         sys.exit("no bookable schedule; run flask --app hospital init-db --seed first")
@@ -102,7 +69,7 @@ def main():
         SELECT p.id, p.name FROM patients AS p
         WHERE NOT EXISTS (
             SELECT 1 FROM registrations AS r
-            WHERE r.patient_id = p.id AND r.schedule_id = %s
+            WHERE r.patient_id = p.id AND r.schedule_id = %s AND r.status <> 'cancelled'
         )
         ORDER BY p.id LIMIT 1
         """,
@@ -111,18 +78,20 @@ def main():
     if patient is None:
         sys.exit("every patient already booked that schedule; reseed the demo data")
 
-    session = Session()
-
     # The booking form, and therefore its CSRF token, only renders once a
     # schedule with free slots is selected.
-    token = session.csrf_token("/?schedule={}".format(slot["id"]))
-    status, _ = session.post(
+    token = registrar.csrf_token("/booking?schedule={}".format(slot["id"]))
+    status, _ = registrar.post(
         "/registrations",
         {"csrf_token": token, "patient_id": patient["id"], "schedule": slot["id"]},
     )
     if status != 303:
         sys.exit("booking failed with HTTP {}".format(status))
-    registration = one(conn, "SELECT MAX(id) AS id FROM registrations")
+    registration = one(
+        conn,
+        "SELECT id FROM registrations WHERE schedule_id = %s AND effective_patient_id = %s",
+        (slot["id"], patient["id"]),
+    )
     registration_id = registration["id"]
     print(
         "booking OK: registration={} schedule={} {} {} {} ({})".format(

@@ -1,3 +1,5 @@
+from decimal import Decimal
+import re
 import secrets
 
 from flask import abort, request, session
@@ -20,6 +22,13 @@ def read_id(values, name):
     value = values.get(name, type=int)
     if value is not None and 0 < value <= 4_294_967_295:
         return value
+    return None
+
+
+def read_fee(form):
+    value = form.get("registration_fee", "").strip() or "0.00"
+    if re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,2})?", value):
+        return Decimal(value)
     return None
 
 

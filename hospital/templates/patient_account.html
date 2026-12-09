@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}开通患者账号 · 医院挂号系统{% endblock %}
+{% block content %}
+<div class="page-heading page-heading-with-action">
+    <h1>开通患者账号</h1>
+    <a class="button button-secondary" href="{{ url_for('patients.edit', patient_id=patient.id) }}">返回患者档案</a>
+</div>
+<section class="panel booking-panel identity-login">
+    <p>患者 {{ patient.name }}（编号 {{ patient.id }}，证件号 {{ patient.masked_identity_number }}）</p>
+    <p class="muted">请先核对就诊者身份，再由患者设置本人的登录密码。</p>
+    {% if error %}<p class="notice notice-error" role="alert">{{ error }}</p>{% endif %}
+    {% if not patient.has_account %}
+    <form class="detail-form" method="post">
+        <input type="hidden" name="csrf_token" value="{{ form_csrf_token() }}">
+        <label>患者登录名 <input class="text-field" name="username" value="{{ username }}" maxlength="60" autocomplete="off" required></label>
+        <label>登录密码 <input class="text-field" type="password" name="password" minlength="8" maxlength="256" autocomplete="new-password" required></label>
+        <label>确认密码 <input class="text-field" type="password" name="password_confirmation" minlength="8" maxlength="256" autocomplete="new-password" required></label>
+        <button class="button button-primary" type="submit">开通账号</button>
+    </form>
+    {% endif %}
+</section>
+{% endblock %}

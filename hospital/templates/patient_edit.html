@@ -33,20 +33,33 @@
         </form>
     </section>
 
-    <section class="panel booking-panel" aria-labelledby="delete-patient-heading">
-        <h2 id="delete-patient-heading">删除患者</h2>
-        {% if patient.has_registrations %}
-            <p class="muted">该患者已有挂号记录，无法删除。</p>
-        {% else %}
-            <details class="patient-delete">
-                <summary>删除档案</summary>
-                <p class="muted">删除后，该患者将从患者列表和挂号选项中移除。</p>
-                <form method="post" action="{{ url_for('patients.delete', patient_id=patient.id) }}">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                    <button class="button button-danger" type="submit">确认删除</button>
-                </form>
-            </details>
-        {% endif %}
-    </section>
+    <aside class="patient-actions">
+        <section class="panel booking-panel" aria-labelledby="patient-account-heading">
+            <h2 id="patient-account-heading">患者账号</h2>
+            {% if patient.has_account %}
+                <p class="muted">已开通患者自助挂号账号。</p>
+            {% else %}
+                <a class="button button-secondary" href="{{ url_for('patients.create_account', patient_id=patient.id) }}">开通患者账号</a>
+            {% endif %}
+        </section>
+
+        <section class="panel booking-panel" aria-labelledby="delete-patient-heading">
+            <h2 id="delete-patient-heading">删除患者</h2>
+            {% if patient.has_registrations %}
+                <p class="muted">该患者已有挂号记录，无法删除。</p>
+            {% elif patient.has_account %}
+                <p class="muted">该患者已开通账号，无法删除档案。</p>
+            {% else %}
+                <details class="patient-delete">
+                    <summary>删除档案</summary>
+                    <p class="muted">删除后，该患者将从患者列表和挂号选项中移除。</p>
+                    <form method="post" action="{{ url_for('patients.delete', patient_id=patient.id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <button class="button button-danger" type="submit">确认删除</button>
+                    </form>
+                </details>
+            {% endif %}
+        </section>
+    </aside>
 </div>
 {% endblock %}

@@ -20,7 +20,7 @@
                 <label for="doctor">医生
                     <select id="doctor" name="doctor">
                         <option value="">全部医生</option>
-                        {% for doctor in doctors %}
+                        {% for doctor in filter_doctors %}
                             <option value="{{ doctor.id }}" {% if doctor.id == filter_doctor %}selected{% endif %}>
                                 {{ doctor.name }}（{{ doctor.department_name }}）
                             </option>
@@ -47,7 +47,7 @@
                 <tbody>
                     {% for schedule in schedules %}
                         <tr>
-                            <td>{{ schedule.visit_date }}</td>
+                            <td>{{ schedule.visit_date }} {{ time_slot_labels[schedule.time_slot] }}</td>
                             <td>
                                 <div class="doctor">{{ schedule.doctor_name }} <span>{{ schedule.department_name }}</span></div>
                             </td>

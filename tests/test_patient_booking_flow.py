@@ -21,7 +21,7 @@ def new_patient_url(page):
 def test_add_patient_from_booking_returns_to_same_slot_and_selects_patient(client, seed):
     schedule = BOOKING_CONTEXT["schedule"]
     remaining = scalar(seed, "SELECT remaining_slots FROM schedules WHERE id = %s", (schedule,))
-    booking_page = client.get("/", query_string=BOOKING_CONTEXT)
+    booking_page = client.get("/booking", query_string=BOOKING_CONTEXT)
     create_url = new_patient_url(booking_page)
     assert parse_qs(urlsplit(create_url).query) == EXPECTED_QUERY
 
@@ -35,7 +35,7 @@ def test_add_patient_from_booking_returns_to_same_slot_and_selects_patient(clien
     assert created.status_code == 303
     patient_id = scalar(seed, "SELECT id FROM patients WHERE identity_number = %s", (NEW_IDENTITY,))
     returned_url = urlsplit(created.location)
-    assert returned_url.path == "/" and returned_url.fragment == "booking-heading"
+    assert returned_url.path == "/booking" and returned_url.fragment == "booking-heading"
     assert parse_qs(returned_url.query) == {**EXPECTED_QUERY, "patient_id": [str(patient_id)]}
 
     returned = client.get(created.location)
@@ -73,7 +73,7 @@ def test_booking_context_survives_patient_form_errors(client, seed, name, identi
 
 def test_booking_offers_patient_creation_when_no_existing_patients(client, seed):
     execute(seed, "DELETE FROM patients")
-    page = client.get("/", query_string={"schedule": 1})
+    page = client.get("/booking", query_string={"schedule": 1})
     assert "数据库里还没有可选患者" in page.text
     assert parse_qs(urlsplit(new_patient_url(page)).query) == {"schedule": ["1"]}
 

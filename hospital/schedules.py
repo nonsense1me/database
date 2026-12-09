@@ -4,18 +4,17 @@ from flask import Blueprint, flash, redirect, render_template, request, url_for
 from mysql.connector import IntegrityError, errorcode
 
 from . import db
+from .auth import roles_required
 from .forms import csrf_token, read_id, require_csrf
 
 
 bp = Blueprint("schedules", __name__, url_prefix="/schedules")
+bp.before_request(roles_required("admin")(lambda: None))
+TIME_SLOTS = {"AM": "上午", "PM": "下午", "FULL": "全天"}
 SCHEDULE_PATH = "/<int(min=1,max=4294967295):schedule_id>"
 EXPIRED_FORM = "排班表单已失效，请刷新页面后重试。"
-INVALID_DETAILS = "请选择医生，并填写有效的出诊日期。"
+INVALID_DETAILS = "请选择医生、有效的出诊日期和时段。"
 SCHEDULE_NOT_FOUND = "该排班不存在，请返回列表重新选择。"
-LOCKED_SCHEDULE = (
-    "该排班已有挂号记录，不能更换医生或出诊日期；"
-    "如需调整，请新建排班，或先处理相关挂号（余号仍可在此页调整）。"
-)
 
 
 def parse_visit_date(value):
@@ -31,13 +30,14 @@ def parse_visit_date(value):
 def schedule_form_values():
     return {
         "doctor_id": read_id(request.form, "doctor_id"),
+        "time_slot": request.form.get("time_slot", "FULL"),
         "visit_date": parse_visit_date(request.form.get("visit_date", "").strip()),
     }
 
 
 def constraint_error(error):
     if error.errno == errorcode.ER_DUP_ENTRY:
-        return "该医生在这一天已有排班。", 409
+        return "该医生在这一天的所选时段已有排班。", 409
     if error.errno in (errorcode.ER_NO_REFERENCED_ROW, errorcode.ER_NO_REFERENCED_ROW_2):
         return "所选医生不存在，请重新选择。", 400
     raise error
@@ -45,11 +45,12 @@ def constraint_error(error):
 
 def render_directory(*, doctor_id=None, visit_date=None, draft=None, error=None):
     if draft is None:
-        draft = {"doctor_id": doctor_id, "visit_date": visit_date, "remaining_slots": 0}
+        draft = {"doctor_id": doctor_id, "visit_date": visit_date, "remaining_slots": 0, "time_slot": "FULL"}
     return render_template(
         "schedules/list.html",
         schedules=db.list_schedules(None, doctor_id, visit_date=visit_date, include_past=True),
         doctors=db.list_schedule_doctors(),
+        filter_doctors=db.list_schedule_doctors(include_inactive=True),
         filter_doctor=doctor_id,
         filter_date=visit_date,
         draft=draft,
@@ -87,13 +88,15 @@ def create():
     draft = schedule_form_values()
     remaining_slots = request.form.get("remaining_slots", type=int)
     draft["remaining_slots"] = request.form.get("remaining_slots", "")
-    if draft["doctor_id"] is None or draft["visit_date"] is None:
+    if draft["doctor_id"] is None or draft["visit_date"] is None or draft["time_slot"] not in TIME_SLOTS:
         return render_directory(draft=draft, error=INVALID_DETAILS), 400
     if remaining_slots is None or not 0 <= remaining_slots <= db.MAX_REMAINING_SLOTS:
         return render_directory(draft=draft, error="初始余号必须是在允许范围内的非负整数。"), 400
 
     try:
-        schedule_id = db.create_schedule(draft["doctor_id"], draft["visit_date"], remaining_slots)
+        schedule_id = db.create_schedule(draft["doctor_id"], draft["visit_date"], remaining_slots, draft["time_slot"])
+    except db.ScheduleUnavailable:
+        return render_directory(draft=draft, error="所选医生当前不可排班，请重新选择。"), 400
     except IntegrityError as error:
         message, status = constraint_error(error)
         return render_directory(draft=draft, error=message), status
@@ -116,31 +119,19 @@ def edit(schedule_id):
         return render_edit(schedule)
 
     draft = schedule_form_values()
-    if draft["doctor_id"] is None or draft["visit_date"] is None:
+    if draft["doctor_id"] is None or draft["visit_date"] is None or draft["time_slot"] not in TIME_SLOTS:
         return render_edit(schedule, draft=draft, error=INVALID_DETAILS), 400
-
-    changed = (
-        draft["doctor_id"] != schedule["doctor_id"]
-        or draft["visit_date"] != schedule["visit_date"]
-    )
-    if schedule["has_registrations"] and changed:
-        return render_edit(schedule, draft=draft, error=LOCKED_SCHEDULE), 409
-    if not changed:
-        # 没有实际改动：既不用写库，也不该报错
-        flash("排班信息已保存。")
-        return redirect(url_for("schedules.edit", schedule_id=schedule_id), code=303)
-
     try:
-        updated = db.update_schedule(schedule_id, draft["doctor_id"], draft["visit_date"])
+        updated = db.update_schedule(schedule_id, draft["doctor_id"], draft["visit_date"], draft["time_slot"])
+    except db.ScheduleLocked:
+        return render_edit(db.get_schedule(schedule_id), error="该排班已有有效挂号，只能调整余号。"), 409
+    except db.ScheduleUnavailable:
+        return render_edit(schedule, draft=draft, error="所选医生当前不可排班，请重新选择。"), 400
     except IntegrityError as error:
         message, status = constraint_error(error)
         return render_edit(schedule, draft=draft, error=message), status
-    if not updated:
-        current = db.get_schedule(schedule_id)
-        if current is None:
-            return render_directory(error=SCHEDULE_NOT_FOUND), 404
-        # 并发窗口：校验之后才出现的挂号，数据库层的条件也把这次修改拦住了
-        return render_edit(current, draft=draft, error=LOCKED_SCHEDULE), 409
+    if not updated and db.get_schedule(schedule_id) is None:
+        return render_directory(error=SCHEDULE_NOT_FOUND), 404
 
     flash("排班信息已保存。")
     return redirect(url_for("schedules.edit", schedule_id=schedule_id), code=303)
@@ -154,7 +145,7 @@ def adjust_slots(schedule_id):
         if db.adjust_schedule_slots(schedule_id, delta):
             flash(f"余号已调整 {delta:+d}。")
             return redirect(url_for("schedules.edit", schedule_id=schedule_id), code=303)
-        error, status = "调整后的余号必须介于 0 和上限之间，请核对当前余号。", 409
+        error, status = "调整后的余号超出可用范围，请核对当前余号和待诊挂号。", 409
     else:
         error, status = "请输入允许范围内的非零整数。", 400
 

@@ -23,16 +23,17 @@ from helpers import (
     clear,
     connect,
     connection_settings,
-    schema_text,
     seed_base_data,
+    use_account,
 )
 
 from hospital import create_app
+from hospital.migration import prepare_database
 
 
 @pytest.fixture(scope="session")
 def database_schema():
-    """Create the test schema once and make sure the six tables exist."""
+    """Create the test schema once and make sure the tables exist."""
     settings = connection_settings()
     label = "{user}@{host}:{port}/{db}".format(db=TEST_DATABASE, **settings)
     try:
@@ -53,10 +54,7 @@ def database_schema():
 
     conn = connect()
     try:
-        with conn.cursor() as cursor:
-            cursor.execute(schema_text())
-            while cursor.nextset():
-                pass
+        prepare_database(conn)
     finally:
         conn.close()
     return TEST_DATABASE
@@ -114,4 +112,14 @@ def app(seed, monkeypatch):
 
 @pytest.fixture()
 def client(app):
-    return app.test_client()
+    return use_account(app.test_client(), "registrar")
+
+
+@pytest.fixture()
+def admin_client(app):
+    return use_account(app.test_client(), "admin")
+
+
+@pytest.fixture()
+def doctor_client(app):
+    return use_account(app.test_client(), "doctor")
