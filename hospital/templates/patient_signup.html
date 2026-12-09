@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}患者首次开户 · 医院挂号系统{% endblock %}
+{% block content %}
+<div class="identity-login">
+    <div class="page-heading">
+        <a href="{{ url_for('auth.login', role='patient') }}">返回患者登录</a>
+        <h1>患者首次开户</h1>
+        <p>已有患者档案时，请到挂号窗口核验并开通账号，以便保留原档案和就诊记录。</p>
+    </div>
+    <section class="panel booking-panel">
+        {% if error %}<p class="notice notice-error" role="alert">{{ error }}</p>{% endif %}
+        <form class="detail-form" method="post">
+            <input type="hidden" name="csrf_token" value="{{ form_csrf_token() }}">
+            <label>患者姓名
+                <input class="text-field" name="name" value="{{ name }}" maxlength="60" autocomplete="name" required>
+            </label>
+            <label>证件号
+                <input class="text-field" name="identity_number" maxlength="18" autocomplete="off" spellcheck="false" required>
+            </label>
+            <label>联系电话
+                <input class="text-field" name="phone_number" type="tel" maxlength="16" autocomplete="tel" required>
+            </label>
+            <label>登录用户名
+                <input class="text-field" name="username" value="{{ username }}" maxlength="60" autocomplete="username" required>
+            </label>
+            <label>登录密码
+                <input class="text-field" name="password" type="password" minlength="8" maxlength="256" autocomplete="new-password" required>
+            </label>
+            <label>确认密码
+                <input class="text-field" name="password_confirmation" type="password" minlength="8" maxlength="256" autocomplete="new-password" required>
+            </label>
+            <p class="muted">开户后可登录。身份核验前最多保留一笔未就诊预约。</p>
+            <button class="button button-primary" type="submit">提交开户</button>
+        </form>
+    </section>
+</div>
+{% endblock %}

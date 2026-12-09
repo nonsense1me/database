@@ -130,3 +130,10 @@ def upgrade_schema(cursor):
                 ADD doctor_id INT UNSIGNED,
                 ADD CONSTRAINT fk_medical_records_doctor FOREIGN KEY (doctor_id) REFERENCES doctors (id)
         """)
+    if ("patients", "phone_number") not in columns:
+        cursor.execute("ALTER TABLE patients ADD phone_number VARCHAR(16) CHARACTER SET ascii")
+    if ("patients", "verification_status") not in columns:
+        cursor.execute("""
+            ALTER TABLE patients
+            ADD verification_status ENUM('verified', 'online_unverified') NOT NULL DEFAULT 'verified'
+        """)
