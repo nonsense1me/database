@@ -108,6 +108,8 @@ $env:MYSQL_DATABASE = $env:MYSQL_TEST_DATABASE
 
 ## 自动化测试
 
+答辩前要在新机器上从零复现整套系统，按 [干净环境复现清单](docs/clean-environment-checklist.md) 走一遍（含建库、授权顺序、六个页面自检和常见报错对照）。
+
 测试需要 MySQL，并使用独立的测试库，不会改动演示数据：
 
 ```powershell
