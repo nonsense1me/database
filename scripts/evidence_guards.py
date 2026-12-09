@@ -115,6 +115,31 @@ def main():
             lambda: db.create_registration(new_patient(), schedule_id)
         )
 
+        # ---- A8：爽约冻结与管理员解封 ----
+        frozen_patient = new_patient()
+        for offset in (27, 28):
+            sid, _ = free_schedule(doctor_id, "AM", 2)
+            reg = db.create_registration(frozen_patient, sid)
+            connection = db.get_db()
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "UPDATE registrations SET status='no_show', no_show_at=NOW() WHERE id=%s",
+                    (reg,),
+                )
+                connection.commit()
+        cases["a8_frozen_before_unfreeze"] = {"frozen": db.freeze_status(frozen_patient)["frozen"]}
+        cases["a8_frozen_before_unfreeze"]["passed"] = cases["a8_frozen_before_unfreeze"]["frozen"] is True
+
+        cases["a8_unfreeze"] = capture(
+            lambda: db.unfreeze_patient(frozen_patient, reason="复核后确认误判，管理员解封")
+        )
+        cases["a8_unfreeze"]["passed"] = cases["a8_unfreeze"]["ok"] is True
+        after_unfreeze = db.freeze_status(frozen_patient)
+        cases["a8_frozen_after_unfreeze"] = {
+            "frozen": after_unfreeze["frozen"],
+            "passed": after_unfreeze["frozen"] is False,
+        }
+
         # 恢复停诊，保证脚本可重复执行
         connection = db.get_db()
         with connection.cursor() as cursor:

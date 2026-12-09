@@ -130,6 +130,13 @@ def upgrade_schema(cursor):
                 ADD doctor_id INT UNSIGNED,
                 ADD CONSTRAINT fk_medical_records_doctor FOREIGN KEY (doctor_id) REFERENCES doctors (id)
         """)
+    if ("patients", "unfrozen_at") not in columns:
+        cursor.execute("""
+            ALTER TABLE patients
+                ADD unfrozen_at DATETIME,
+                ADD unfrozen_by INT UNSIGNED,
+                ADD unfreeze_reason VARCHAR(200)
+        """)
     if ("patients", "phone_number") not in columns:
         cursor.execute("ALTER TABLE patients ADD phone_number VARCHAR(16) CHARACTER SET ascii")
     if ("patients", "verification_status") not in columns:

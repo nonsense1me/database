@@ -114,11 +114,13 @@ def test_settle_no_show_is_idempotent_and_skips_consultation(app, seed):
 
 
 def test_same_day_same_department_limit(app, seed):
+    visit = schedule_visit(seed, 1)  # 与排班 1 同一天
     with app.app_context():
+        other = db.create_schedule(2, visit, 3, "AM")  # 同一科室（全科医学科）的另一位医生
         db.create_registration(1, 1)
         with pytest.raises(db.BookingLimitExceeded) as error:
-            db.create_registration(1, 3)  # 同一天（相对日期相同）同科室
-    assert error.value.code in {"LIMIT_DAY_DEPT", "LIMIT_SLOT"}
+            db.create_registration(1, other)
+    assert error.value.code == "LIMIT_DAY_DEPT"
 
 
 def test_unverified_patient_limited_to_one_active_booking(app, seed):

@@ -404,29 +404,14 @@ def enforce_booking_limits(cursor, patient_id, schedule, now):
             "LIMIT_SLOT", "同一患者同一就诊日的同一时段最多预约 2 个号。"
         )
 
-    cursor.execute("SELECT verification_status FROM patients WHERE id = %s", (patient_id,))
-    verification = (cursor.fetchone() or {}).get("verification_status")
-    if verification == "online_unverified":
-        cursor.execute(
-            """
-            SELECT COUNT(*) AS active
-            FROM registrations
-            WHERE patient_id = %s AND status NOT IN ('cancelled', 'no_show')
-            """,
-            (patient_id,),
-        )
-        if (cursor.fetchone() or {}).get("active"):
-            raise BookingLimitExceeded(
-                "LIMIT_UNVERIFIED",
-                "未完成实名的账号同时只能有 1 个有效预约，请先到医院窗口核验身份。",
-            )
-
     cursor.execute(
         """
         SELECT COUNT(*) AS no_shows
-        FROM registrations
-        WHERE patient_id = %s AND status = 'no_show'
-          AND COALESCE(no_show_at, registered_at) >= %s
+        FROM registrations AS r
+        JOIN patients AS p ON p.id = r.patient_id
+        WHERE r.patient_id = %s AND r.status = 'no_show'
+          AND COALESCE(r.no_show_at, r.registered_at) >= %s
+          AND COALESCE(r.no_show_at, r.registered_at) > COALESCE(p.unfrozen_at, '1970-01-01')
         """,
         (patient_id, now - timedelta(days=NO_SHOW_WINDOW_DAYS)),
     )
@@ -521,12 +506,13 @@ def suspend_schedule(schedule_id, actor_id=None, reason="停诊"):
             """
             UPDATE registrations AS r
             SET r.status = 'cancelled', r.cancelled_by_reason = 'suspended',
+                r.cancel_reason = %s,
                 r.status_changed_at = NOW(), r.status_changed_by = %s,
                 r.cancelled_doctor_id = %s, r.cancelled_department_id = %s,
                 r.cancelled_visit_date = %s, r.cancelled_time_slot = %s
             WHERE r.schedule_id = %s AND r.status = 'booked'
             """,
-            (actor_id, schedule["doctor_id"], schedule["department_id"],
+            (reason[:200], actor_id, schedule["doctor_id"], schedule["department_id"],
              schedule["visit_date"], schedule["time_slot"], schedule_id),
         )
         return cursor.rowcount
@@ -693,20 +679,46 @@ def settle_no_show(now=None):
         return cursor.rowcount
 
 
+def unfreeze_patient(patient_id, actor_id=None, reason=None):
+    """管理员解封：记录解封时间与原因，之后只统计解封后新增的爽约。"""
+    reason = (reason or "").strip()
+    if not reason:
+        raise InvalidTransition("REASON_REQUIRED", "解封必须填写原因。")
+    now = datetime.now()
+    with transaction() as cursor:
+        cursor.execute(
+            """
+            UPDATE patients
+            SET unfrozen_at = %s, unfrozen_by = %s, unfreeze_reason = %s
+            WHERE id = %s
+            """,
+            (now, actor_id, reason[:200], patient_id),
+        )
+        if cursor.rowcount != 1:
+            raise RegistrationNotFound
+    return {"patient_id": patient_id, "unfrozen_at": now.isoformat(sep=" ", timespec="seconds")}
+
+
 def freeze_status(patient_id, now=None):
     """返回患者是否被爽约冻结及剩余天数。"""
     now = now or datetime.now()
     row = fetch_one(
         """
-        SELECT COUNT(*) AS no_shows, MAX(COALESCE(no_show_at, registered_at)) AS latest
-        FROM registrations
-        WHERE patient_id = %s AND status = 'no_show' AND COALESCE(no_show_at, registered_at) >= %s
+        SELECT COUNT(*) AS no_shows, MAX(COALESCE(r.no_show_at, r.registered_at)) AS latest,
+               p.unfrozen_at
+        FROM registrations AS r
+        JOIN patients AS p ON p.id = r.patient_id
+        WHERE r.patient_id = %s AND r.status = 'no_show'
+          AND COALESCE(r.no_show_at, r.registered_at) >= %s
+          AND COALESCE(r.no_show_at, r.registered_at) > COALESCE(p.unfrozen_at, '1970-01-01')
+        GROUP BY p.unfrozen_at
         """,
         (patient_id, now - timedelta(days=NO_SHOW_WINDOW_DAYS)),
     )
     count = (row or {}).get("no_shows") or 0
     if count < NO_SHOW_LIMIT:
-        return {"frozen": False, "no_shows": count, "frozen_until": None}
+        return {"frozen": False, "no_shows": count, "frozen_until": None,
+                "unfrozen_at": (row or {}).get("unfrozen_at")}
     until = (row["latest"] or now) + timedelta(days=FREEZE_DAYS)
     return {"frozen": now < until, "no_shows": count, "frozen_until": until if now < until else None}
 

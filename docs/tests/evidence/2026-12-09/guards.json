@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-09T18:11:26",
+  "generated_at": "2026-12-09T21:54:03",
   "cases": {
     "a5_schedule_locked": {
       "ok": false,
@@ -37,6 +37,22 @@
     "a5_suspended_not_bookable": {
       "ok": false,
       "code": "SCHEDULE_SUSPENDED",
+      "passed": true
+    },
+    "a8_frozen_before_unfreeze": {
+      "frozen": true,
+      "passed": true
+    },
+    "a8_unfreeze": {
+      "ok": true,
+      "result": {
+        "patient_id": 205,
+        "unfrozen_at": "2026-12-09 21:54:03"
+      },
+      "passed": true
+    },
+    "a8_frozen_after_unfreeze": {
+      "frozen": false,
       "passed": true
     }
   },

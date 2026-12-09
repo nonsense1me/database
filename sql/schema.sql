@@ -51,6 +51,9 @@ CREATE TABLE IF NOT EXISTS patients (
     identity_number CHAR(18) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     phone_number VARCHAR(16) CHARACTER SET ascii,
     verification_status ENUM('verified', 'online_unverified') NOT NULL DEFAULT 'verified',
+    unfrozen_at DATETIME,
+    unfrozen_by INT UNSIGNED,
+    unfreeze_reason VARCHAR(200),
     CONSTRAINT uq_patients_identity_number UNIQUE (identity_number)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
