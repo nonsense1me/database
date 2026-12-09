@@ -2,10 +2,10 @@ import os
 import secrets
 
 import mysql.connector
-from flask import Flask, flash, redirect, render_template, request, url_for
+from flask import Flask, flash, g, redirect, render_template, request, url_for
 from mysql.connector import errorcode
 
-from . import db, records, schedules
+from . import auth, db, records, registrations, schedules, staff
 from .catalog import bp as catalog_blueprint
 from .forms import booking_context, csrf_token, read_id, require_csrf
 from .patients import patients_blueprint
@@ -25,16 +25,25 @@ def create_app():
     )
     app.teardown_appcontext(db.close_db)
     app.cli.add_command(db.init_db_command)
+    app.cli.add_command(auth.create_account)
+    app.register_blueprint(auth.bp)
+    app.register_blueprint(registrations.bp)
+    app.register_blueprint(staff.bp)
+    app.jinja_env.globals.update(form_csrf_token=csrf_token, time_slot_labels=schedules.TIME_SLOTS)
     app.register_blueprint(patients_blueprint)
     app.register_blueprint(records.bp)
     app.register_blueprint(schedules.bp)
     app.register_blueprint(catalog_blueprint)
 
     @app.get("/")
+    @auth.roles_required("admin", "registrar", "doctor")
     def index():
+        if g.account["role"] != "registrar":
+            return redirect(url_for(auth.ROLE_HOME[g.account["role"]]), code=303)
         return render_booking_page(request.args)
 
     @app.post("/registrations")
+    @auth.roles_required("registrar")
     def register():
         require_csrf("挂号表单已失效，请刷新页面后重试。")
         form = request.form
@@ -75,15 +84,8 @@ def render_booking_page(values, *, error=None):
     department_id = read_id(values, "department")
     doctor_id = read_id(values, "doctor")
     schedule_id = read_id(values, "schedule")
-    departments = db.fetch_all("SELECT id, name FROM departments ORDER BY id")
-    doctors = db.fetch_all(
-        """
-        SELECT id, name FROM doctors
-        WHERE %s IS NULL OR department_id = %s
-        ORDER BY name, id
-        """,
-        (department_id, department_id),
-    )
+    departments = db.fetch_all("SELECT id, name FROM departments WHERE status = 'active' ORDER BY id")
+    doctors = db.list_schedule_doctors(department_id)
     if not any(doctor["id"] == doctor_id for doctor in doctors):
         doctor_id = None
 

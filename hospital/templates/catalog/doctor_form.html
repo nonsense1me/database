@@ -69,12 +69,16 @@
                     <p class="field-error">{{ errors.department_id }}</p>
                 {% endif %}
                 {% if department_locked %}
-                    <p class="field-hint" id="department-hint">这位医生已有 {{ doctor.schedule_count }} 条排班，暂不允许更换科室：排班和挂号记录是通过医生找到科室的，更换后这些记录会被算到新科室名下。姓名和职称可以正常修改。</p>
+                    <p class="field-hint" id="department-hint">这位医生已有 {{ doctor.schedule_count }} 条排班，此表单暂不允许更换科室。可在职工管理中办理调科。</p>
                 {% else %}
                     <p class="field-hint" id="department-hint">请确认科室选对了：医生有了排班以后就不能再换科室。</p>
                 {% endif %}
             </div>
             <div class="actions">
+                <label>执业证号 <input class="text-field" name="license_no" maxlength="40" value="{{ values.license_no or '' }}"></label>
+                {% if errors.license_no %}<p class="notice notice-error">{{ errors.license_no }}</p>{% endif %}
+                <label>挂号费（元） <input class="text-field" name="registration_fee" type="number" min="0" max="999999.99" step="0.01" value="{{ values.registration_fee or '0.00' }}"></label>
+                {% if errors.registration_fee %}<p class="notice notice-error">{{ errors.registration_fee }}</p>{% endif %}
                 <button class="button button-primary button-inline" type="submit">保存</button>
                 <a class="button button-secondary" href="{{ url_for('catalog.list_doctors') }}">取消</a>
             </div>

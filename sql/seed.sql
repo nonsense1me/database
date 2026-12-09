@@ -9,30 +9,59 @@ SET @orthopedics = (SELECT id FROM departments WHERE name = '骨科');
 SET @ophthalmology = (SELECT id FROM departments WHERE name = '眼科');
 SET @pediatrics = (SELECT id FROM departments WHERE name = '儿科');
 
-INSERT INTO doctors (name, title, department_id)
-SELECT demo.name, demo.title, demo.department_id
+INSERT INTO departments (name, dept_category) VALUES
+    ('护理部', 'nursing'), ('药剂科', 'pharmacy'), ('检验科', 'technical'),
+    ('门诊办公室', 'administration'), ('后勤保障部', 'support')
+ON DUPLICATE KEY UPDATE id = departments.id;
+
+INSERT INTO staff (staff_no, name, id_card, title, department_id, staff_category, employment_type)
+SELECT demo.staff_no, demo.name, demo.id_card, demo.title, demo.department_id, 'doctor', 'contract'
 FROM (
-    SELECT 1 AS position, '陈宁' AS name, '主任医师' AS title, @general AS department_id
-    UNION ALL SELECT 2, '周晴', '主治医师', @general
-    UNION ALL SELECT 3, '林川', '副主任医师', @orthopedics
-    UNION ALL SELECT 4, '许安', '主治医师', @ophthalmology
+    SELECT 'D001' AS staff_no, '陈宁' AS name, 'DEMO00000000000101' AS id_card,
+        '主任医师' AS title, @general AS department_id
+    UNION ALL SELECT 'D002', '周晴', 'DEMO00000000000102', '主治医师', @general
+    UNION ALL SELECT 'D003', '林川', 'DEMO00000000000103', '副主任医师', @orthopedics
+    UNION ALL SELECT 'D004', '许安', 'DEMO00000000000104', '主治医师', @ophthalmology
+    UNION ALL SELECT 'D005', '孟夏', 'DEMO00000000000105', '住院医师', @pediatrics
 ) AS demo
 WHERE NOT EXISTS (
-    SELECT 1 FROM doctors AS d
-    WHERE d.department_id = demo.department_id AND d.name = demo.name
+    SELECT 1 FROM staff AS st WHERE st.staff_no LIKE 'LEGACY-%' AND st.name = demo.name
 )
-ORDER BY demo.position;
+ON DUPLICATE KEY UPDATE id = staff.id;
 
--- Keep the doctor available for the department-transfer demo without adding a schedule.
--- A reseed also preserves a transfer that has already been made in the demo.
-INSERT INTO doctors (name, title, department_id)
-SELECT '孟夏', '住院医师', @pediatrics
-WHERE NOT EXISTS (SELECT 1 FROM doctors AS d WHERE d.name = '孟夏');
+INSERT INTO staff (staff_no, name, id_card, title, department_id, staff_category, employment_type)
+VALUES
+    ('R001', '陆晨', 'DEMO00000000000106', '规培医师', @general, 'doctor', 'resident'),
+    ('N001', '李岚', 'DEMO00000000000201', '主管护师',
+     (SELECT id FROM departments WHERE name = '护理部'), 'nurse', 'established'),
+    ('P001', '赵宁', 'DEMO00000000000202', '药师',
+     (SELECT id FROM departments WHERE name = '药剂科'), 'pharmacist', 'contract'),
+    ('T001', '郑秋', 'DEMO00000000000203', '检验技师',
+     (SELECT id FROM departments WHERE name = '检验科'), 'technician', 'established'),
+    ('A001', '王琳', 'DEMO00000000000204', '人事管理员',
+     (SELECT id FROM departments WHERE name = '门诊办公室'), 'administration', 'established'),
+    ('A002', '刘悦', 'DEMO00000000000205', '门诊挂号员',
+     (SELECT id FROM departments WHERE name = '门诊办公室'), 'administration', 'contract'),
+    ('S001', '方平', 'DEMO00000000000206', '设备维护员',
+     (SELECT id FROM departments WHERE name = '后勤保障部'), 'support', 'contract')
+ON DUPLICATE KEY UPDATE id = staff.id;
 
-SET @chen = (SELECT MIN(id) FROM doctors WHERE department_id = @general AND name = '陈宁');
-SET @zhou = (SELECT MIN(id) FROM doctors WHERE department_id = @general AND name = '周晴');
-SET @lin = (SELECT MIN(id) FROM doctors WHERE department_id = @orthopedics AND name = '林川');
-SET @xu = (SELECT MIN(id) FROM doctors WHERE department_id = @ophthalmology AND name = '许安');
+INSERT INTO doctors (staff_id, license_no, registration_fee, can_schedule)
+SELECT id, CONCAT('DEMO-LICENSE-', staff_no),
+    CASE staff_no WHEN 'D001' THEN 50 WHEN 'D003' THEN 35 WHEN 'R001' THEN 0 ELSE 20 END,
+    staff_no <> 'R001'
+FROM staff
+WHERE staff_no IN ('D001', 'D002', 'D003', 'D004', 'D005', 'R001') AND staff_category = 'doctor'
+ON DUPLICATE KEY UPDATE id = doctors.id;
+
+SET @chen = (SELECT d.id FROM doctors AS d JOIN staff AS st ON st.id = d.staff_id
+    WHERE st.staff_no = 'D001' OR (st.staff_no LIKE 'LEGACY-%' AND st.name = '陈宁') ORDER BY d.id LIMIT 1);
+SET @zhou = (SELECT d.id FROM doctors AS d JOIN staff AS st ON st.id = d.staff_id
+    WHERE st.staff_no = 'D002' OR (st.staff_no LIKE 'LEGACY-%' AND st.name = '周晴') ORDER BY d.id LIMIT 1);
+SET @lin = (SELECT d.id FROM doctors AS d JOIN staff AS st ON st.id = d.staff_id
+    WHERE st.staff_no = 'D003' OR (st.staff_no LIKE 'LEGACY-%' AND st.name = '林川') ORDER BY d.id LIMIT 1);
+SET @xu = (SELECT d.id FROM doctors AS d JOIN staff AS st ON st.id = d.staff_id
+    WHERE st.staff_no = 'D004' OR (st.staff_no LIKE 'LEGACY-%' AND st.name = '许安') ORDER BY d.id LIMIT 1);
 
 INSERT INTO patients (name, identity_number) VALUES
     ('测试患者甲', 'DEMO00000000000001'),
@@ -41,31 +70,36 @@ INSERT INTO patients (name, identity_number) VALUES
 ON DUPLICATE KEY UPDATE id = patients.id;
 
 -- Historical visit to illustrate the registration-to-medical-record relationship.
-INSERT INTO schedules (visit_date, remaining_slots, doctor_id)
-VALUES ('2024-01-01', 0, @chen)
+INSERT INTO schedules (visit_date, remaining_slots, doctor_id, department_id)
+VALUES ('2024-01-01', 0, @chen, @general)
 ON DUPLICATE KEY UPDATE id = schedules.id;
 
-SET @past_schedule = (SELECT id FROM schedules WHERE doctor_id = @chen AND visit_date = '2024-01-01');
+SET @past_schedule = (SELECT id FROM schedules WHERE doctor_id = @chen AND visit_date = '2024-01-01' AND time_slot = 'FULL');
 SET @demo_patient = (SELECT id FROM patients WHERE identity_number = 'DEMO00000000000001');
 
-INSERT INTO registrations (registered_at, status, patient_id, schedule_id)
-VALUES ('2024-01-01 09:00:00', 'completed', @demo_patient, @past_schedule)
+INSERT INTO registrations (registered_at, status, patient_id, schedule_id, actual_fee)
+SELECT '2024-01-01 09:00:00', 'completed', @demo_patient, @past_schedule, registration_fee
+FROM doctors WHERE id = @chen
 ON DUPLICATE KEY UPDATE id = registrations.id;
 
-INSERT INTO medical_records (diagnosis, prescription, registration_id)
-SELECT '模拟诊断记录', '模拟处方记录', r.id
+INSERT INTO medical_records (diagnosis, prescription, registration_id, doctor_id)
+SELECT '模拟诊断记录', '模拟处方记录', r.id, @chen
 FROM registrations AS r
 WHERE r.patient_id = @demo_patient AND r.schedule_id = @past_schedule AND r.status = 'completed'
 ON DUPLICATE KEY UPDATE id = medical_records.id;
 
 -- Dates follow the day of import. Existing schedules keep their remaining quota.
-SET @seed_date = CURRENT_DATE;
-INSERT INTO schedules (visit_date, remaining_slots, doctor_id) VALUES
-    (@seed_date, 3, @chen),
-    (@seed_date + INTERVAL 1 DAY, 1, @chen),
-    (@seed_date + INTERVAL 1 DAY, 4, @zhou),
-    (@seed_date + INTERVAL 2 DAY, 2, @lin),
-    (@seed_date + INTERVAL 2 DAY, 0, @xu)
+INSERT INTO schedules (visit_date, remaining_slots, doctor_id, department_id)
+SELECT demo.visit_date, demo.remaining_slots, d.id, st.department_id
+FROM (
+    SELECT CURRENT_DATE AS visit_date, 3 AS remaining_slots, @chen AS doctor_id
+    UNION ALL SELECT CURRENT_DATE + INTERVAL 1 DAY, 1, @chen
+    UNION ALL SELECT CURRENT_DATE + INTERVAL 1 DAY, 4, @zhou
+    UNION ALL SELECT CURRENT_DATE + INTERVAL 2 DAY, 2, @lin
+    UNION ALL SELECT CURRENT_DATE + INTERVAL 2 DAY, 0, @xu
+) AS demo
+JOIN doctors AS d ON d.id = demo.doctor_id
+JOIN staff AS st ON st.id = d.staff_id
 ON DUPLICATE KEY UPDATE id = schedules.id;
 
 COMMIT;

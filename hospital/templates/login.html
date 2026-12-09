@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}职工登录 · 医院挂号系统{% endblock %}
+{% block content %}
+<div class="page-heading"><h1>职工登录</h1></div>
+<section class="panel booking-panel">
+    {% if error %}<p class="notice notice-error" role="alert">{{ error }}</p>{% endif %}
+    <form class="detail-form" method="post">
+        <input type="hidden" name="csrf_token" value="{{ form_csrf_token() }}">
+        <label>账号 <input class="text-field" name="username" maxlength="60" autocomplete="username" required></label>
+        <label>密码 <input class="text-field" name="password" type="password" maxlength="256" autocomplete="current-password" required></label>
+        <button class="button button-primary" type="submit">登录</button>
+    </form>
+</section>
+{% endblock %}

@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}职工管理 · 医院挂号系统{% endblock %}
+{% block content %}
+<div class="page-heading page-heading-with-action">
+    <h1>职工管理</h1>
+    <a class="button button-primary" href="{{ url_for('staff.edit') }}">新增职工</a>
+</div>
+{% for message in get_flashed_messages() %}<p class="notice notice-success" role="status">{{ message }}</p>{% endfor %}
+<section class="panel booking-panel">
+    <form class="filter-form" method="get">
+        <label>岗位<select name="category">
+            <option value="">全部</option>
+            {% for value, label in categories.items() %}
+            <option value="{{ value }}" {% if category == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select></label>
+        <label>科室<select name="department">
+            <option value="">全部</option>
+            {% for dept in departments %}
+            <option value="{{ dept.id }}" {% if department == dept.id %}selected{% endif %}>{{ dept.name }}</option>
+            {% endfor %}
+        </select></label>
+        <label>状态<select name="status">
+            <option value="">全部</option>
+            {% for value, label in statuses.items() %}
+            <option value="{{ value }}" {% if status == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select></label>
+        <button class="button button-primary" type="submit">筛选</button>
+    </form>
+    <div class="table-scroll">
+        <table>
+            <thead><tr><th>工号</th><th>姓名 / 证件号</th><th>科室</th><th>岗位 / 职称</th><th>用工类型</th><th>状态</th><th>操作</th></tr></thead>
+            <tbody>
+            {% for st in employees %}
+                <tr><td>{{ st.staff_no }}</td><td>{{ st.name }}<br>{{ st.masked_identity_number }}</td>
+                    <td>{{ st.department_name }}</td><td>{{ categories[st.staff_category] }} / {{ st.title }}</td>
+                    <td>{{ employment[st.employment_type] }}</td><td>{{ statuses[st.status] }}</td>
+                    <td><a href="{{ url_for('staff.edit', staff_id=st.id) }}">编辑</a></td></tr>
+            {% else %}
+                <tr><td colspan="7">没有符合条件的职工。</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

@@ -1,11 +1,11 @@
 # 病历模块与系统测试用例清单
 
-- 版本：v1.1
-- 日期：2026-12-01（初版）、2026-12-05（合并患者管理后补 TC-VIEW-04 并复测）
+- 版本：v1.2
+- 日期：2026-12-01（初版）、2026-12-05（患者管理）、2026-12-09（职工与挂号升级）
 - 设计人：小何（系统测试员）
-- 依据：[病历模块字段确认与接口设计](medical-record-module-design.md)、[数据库字段与模块接口约定（第 1 周）](database-fields-and-module-contract.md)
+- 依据：[病历模块字段确认与接口设计](medical-record-module-design.md)、[数据库字段与模块接口约定](database-fields-and-module-contract.md)
 - 自动化：`tests/` 目录，pytest 执行；用例函数名与下表"自动化用例"列一一对应
-- 用例总数：34 条（REC 16、VIEW 4、QRY 6、ONE 3、SYS 5），由 50 个 pytest 测试函数实现；
+- 原版病历与系统用例：34 条（REC 16、VIEW 4、QRY 6、ONE 3、SYS 5），由 50 个 pytest 测试函数实现；
   参数化用例（如非法挂号单号 4 种取值）在报告中按一个用例统计，执行记录按函数逐个统计
 
 ## 1. 约定
@@ -15,8 +15,8 @@
 | 用例编号 | `TC-模块-序号`，模块取值：`REC` 病历录入、`VIEW` 病历查看、`QRY` 病历查询、`ONE` 一一对应、`SYS` 系统流程 |
 | 优先级 | P0 阻塞主流程；P1 主要功能；P2 边界与提示 |
 | 结果 | 未执行 / 通过 / 失败 / 阻塞，执行结果记录在[测试报告](test-report.docx) |
-| 测试数据 | 每个用例前重建固定数据：3 科室、4 医生、3 患者、若干排班、1 条历史挂号；不依赖 `sql/seed.sql` 的日期 |
-| 环境 | 独立测试库 `hospital_registration_test`，端口 3307，不影响演示库 |
+| 测试数据 | 每个用例前重建固定数据：3 科室、4 医生、3 患者、职工账号和若干排班；不依赖 `sql/seed.sql` 的日期 |
+| 环境 | 独立测试库 `hospital_registration_test`，端口由 `MYSQL_PORT` 设置 |
 
 ## 2. 病历录入（REC）
 
@@ -73,11 +73,21 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | TC-SYS-01 | P0 | 挂号 → 病历 → 查看 | 有号排班、无预约患者 | 挂号页筛选并挂号，拿到挂号单号，再录入病历，再打开病历页 | 全程无报错；病历关联正确单号；挂号状态 `completed` | `test_end_to_end_booking_then_record` |
 | TC-SYS-02 | P1 | 病历录入不影响余号 | 同上 | 记录挂号前后余号，录入病历后再查 | 挂号时余号减 1，录入病历后余号不再变化 | `test_record_does_not_change_remaining_slots` |
-| TC-SYS-03 | P1 | 挂号页回归 | 六张表可用 | 打开 `/`，按科室筛选 | 页面 200，排班列表按筛选显示 | `test_booking_page_regression` |
+| TC-SYS-03 | P1 | 挂号页回归 | 八张表可用 | 打开 `/`，按科室筛选 | 页面 200，排班列表按筛选显示 | `test_booking_page_regression` |
 | TC-SYS-04 | P2 | 导航可达 | 应用启动 | 从挂号页点"病历管理" | 进入 `/records`，两个页面互相可达 | `test_navigation_between_pages` |
 | TC-SYS-05 | P1 | 新挂号进入待录入列表 | 存在 1 条无病历挂号 | 打开 `/records` | 待录入列表出现该挂号单，并带"录入病历"链接 | `test_pending_record_appears_after_booking` |
 
-## 7. 需求覆盖对照
+## 7. 职工、权限与挂号升级
+
+- **TC-UP-01 排班锁定**。挂号后重开排班页，医生、日期、时段禁用。提交旧表单或修改后的表单返回 409，排班字段和余号保持原值。见 `test_edit_schedule_locks_details_after_booking`。
+- **TC-UP-02 并发退号与费用快照**。两个挂号员会话同时退同一单，返回 303 和 409，余号只加 1。调整医生费用后，原单仍保留旧金额，重新挂号记录新金额。全部取消后可修改原排班，退号记录仍显示原医生与时间。见 `test_double_cancellation_restores_once_and_preserves_fee`。
+- **TC-UP-03 病历限制**。有病历或已就诊的挂号无法退号，接诊医生写入病历外键。见 `test_cancellation_rejects_recorded_visits` 和 `test_cancellation_racing_with_consultation_has_one_winner`。
+- **TC-UP-04 非医生和规培生**。手工提交两类职工对应的排班请求，均返回 400。同一医生不同半天可以排班，同一时段重复提交返回 409。见 `test_non_doctors_and_residents_are_rejected_by_schedule_post`。
+- **TC-UP-05 登录与隔离**。未登录跳转，密码错误返回 401，角色错误返回 403。直接查询其他医生的挂号详情返回 404。见 `test_login_access_and_doctor_visibility`。
+- **TC-UP-06 调科保护**。调科后既有挂号仍显示排班原科室，原科室排班退出预约候选。见 `test_staff_transfer_preserves_the_scheduled_department`。
+- **TC-UP-07 初始化验证**。在独立库导入六表旧版与模拟数据，两次运行升级，核对原主键、原病历、旧余号及八表结构。新库重复导入确认模拟数据定位和余号幂等，见 `test_reimport_preserves_existing_data_and_resolves_demo_foreign_keys`。
+
+## 8. 需求覆盖对照
 
 | 需求 / 验收点 | 对应用例 |
 | --- | --- |

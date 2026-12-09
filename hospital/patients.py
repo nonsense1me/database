@@ -4,10 +4,12 @@ from flask import Blueprint, flash, redirect, render_template, request, url_for
 from mysql.connector import IntegrityError, errorcode
 
 from . import db
+from .auth import roles_required
 from .forms import booking_context, csrf_token, require_csrf
 
 
 patients_blueprint = Blueprint("patients", __name__, url_prefix="/patients")
+patients_blueprint.before_request(roles_required("registrar")(lambda: None))
 IDENTITY_FORMAT = re.compile(r"(?:[0-9]{17}[0-9X]|DEMO[0-9]{14})")
 PATIENT_PATH = "/<int(min=1,max=4294967295):patient_id>"
 EXPIRED_FORM = "患者表单已失效，请刷新页面后重试。"

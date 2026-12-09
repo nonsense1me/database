@@ -1,19 +1,54 @@
-from pathlib import Path
+from contextlib import contextmanager
+from uuid import uuid4
 
 import click
 import mysql.connector
 from flask import current_app, g
 from flask.cli import with_appcontext
 
+from .migration import prepare_database
 
-SQL_DIRECTORY = Path(__file__).resolve().parent.parent / "sql"
+
 MAX_REMAINING_SLOTS = 2_147_483_647
-MASKED_PATIENT_IDENTITY = """
-    CASE WHEN CHAR_LENGTH(p.identity_number) = 18
-        THEN CONCAT('**************', RIGHT(p.identity_number, 4))
-        ELSE '******************'
-    END AS masked_identity_number
-"""
+
+
+def masked_identity(column):
+    return f"""CASE WHEN CHAR_LENGTH({column}) = 18
+        THEN CONCAT('**************', RIGHT({column}, 4))
+        ELSE '******************' END AS masked_identity_number"""
+
+
+MASKED_PATIENT_IDENTITY = masked_identity("p.identity_number")
+
+
+class ScheduleLocked(Exception):
+    """A registration protects the identity of the schedule."""
+
+
+class RegistrationClosed(Exception):
+    """A closed registration cannot transition again."""
+
+
+class SlotLimitExceeded(Exception):
+    """The slot count would exceed the database limit."""
+
+
+@contextmanager
+def transaction():
+    connection = get_db()
+    connection.start_transaction()
+    try:
+        with connection.cursor(dictionary=True) as cursor:
+            yield cursor
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+
+
+def fetch_one(sql, parameters=()):
+    rows = fetch_all(sql, parameters)
+    return rows[0] if rows else None
 
 
 class ScheduleUnavailable(Exception):
@@ -97,276 +132,314 @@ def delete_patient(patient_id):
         return cursor.rowcount
 
 
+ACTIVE_DOCTOR = """
+    st.status = 'active' AND st.staff_category = 'doctor'
+    AND st.employment_type NOT IN ('resident', 'intern')
+    AND d.can_schedule = TRUE
+"""
+
+
 def list_schedules(department_id, doctor_id, *, visit_date=None, include_past=False):
     return fetch_all(
-        """
-        SELECT s.id, s.id AS schedule_id, s.visit_date, s.remaining_slots,
-               s.doctor_id, d.name AS doctor_name, d.title,
+        f"""
+        SELECT s.id, s.id AS schedule_id, s.visit_date, s.time_slot, s.remaining_slots,
+               s.doctor_id, st.name AS doctor_name, st.title, d.registration_fee,
                dept.id AS department_id, dept.name AS department_name
         FROM schedules AS s
         JOIN doctors AS d ON d.id = s.doctor_id
-        JOIN departments AS dept ON dept.id = d.department_id
-        WHERE (%s OR s.visit_date >= CURRENT_DATE)
+        JOIN staff AS st ON st.id = d.staff_id
+        JOIN departments AS dept ON dept.id = s.department_id
+        WHERE (%s OR (s.visit_date >= CURRENT_DATE AND {ACTIVE_DOCTOR} AND dept.status = 'active' AND dept.id = st.department_id))
           AND (%s IS NULL OR dept.id = %s)
           AND (%s IS NULL OR d.id = %s)
           AND (%s IS NULL OR s.visit_date = %s)
-        ORDER BY s.visit_date, dept.id, d.id, s.id
+        ORDER BY s.visit_date, dept.id, d.id, s.time_slot, s.id
         """,
         (include_past, department_id, department_id, doctor_id, doctor_id, visit_date, visit_date),
     )
 
 
-def list_schedule_doctors():
+def list_schedule_doctors(department_id=None, *, include_inactive=False):
     return fetch_all(
-        """
-        SELECT d.id, d.name, dept.name AS department_name
+        f"""
+        SELECT d.id, st.name, dept.name AS department_name
         FROM doctors AS d
-        JOIN departments AS dept ON dept.id = d.department_id
-        ORDER BY dept.id, d.name, d.id
-        """
+        JOIN staff AS st ON st.id = d.staff_id
+        JOIN departments AS dept ON dept.id = st.department_id
+        WHERE (%s OR ({ACTIVE_DOCTOR} AND dept.status = 'active' AND dept.id = st.department_id))
+          AND (%s IS NULL OR dept.id = %s)
+        ORDER BY dept.id, st.name, d.id
+        """,
+        (include_inactive, department_id, department_id),
     )
 
 
 def get_schedule(schedule_id):
-    rows = fetch_all(
+    return fetch_one(
         """
-        SELECT s.id, s.doctor_id, s.visit_date, s.remaining_slots,
-               EXISTS (SELECT 1 FROM registrations AS r WHERE r.schedule_id = s.id)
-                   AS has_registrations
+        SELECT s.id, s.doctor_id, s.visit_date, s.time_slot, s.remaining_slots,
+               st.name AS doctor_name,
+               EXISTS (SELECT 1 FROM registrations AS r
+                       WHERE r.schedule_id = s.id AND r.status <> 'cancelled') AS has_registrations
         FROM schedules AS s
+        JOIN doctors AS d ON d.id = s.doctor_id
+        JOIN staff AS st ON st.id = d.staff_id
         WHERE s.id = %s
         """,
         (schedule_id,),
     )
-    return rows[0] if rows else None
 
 
-def create_schedule(doctor_id, visit_date, remaining_slots):
-    with get_db().cursor() as cursor:
+def lock_schedule(cursor, schedule_id):
+    cursor.execute("SELECT * FROM schedules WHERE id = %s FOR UPDATE", (schedule_id,))
+    return cursor.fetchone()
+
+
+def eligible_doctor(cursor, doctor_id, department_id=None, *, check_department=True):
+    cursor.execute(
+        f"""
+        SELECT st.department_id, d.registration_fee FROM doctors AS d
+        JOIN staff AS st ON st.id = d.staff_id
+        JOIN departments AS dept ON dept.id = st.department_id
+        WHERE d.id = %s AND {ACTIVE_DOCTOR}
+          AND (NOT %s OR (dept.status = 'active' AND (%s IS NULL OR dept.id = %s)))
+        FOR SHARE
+        """,
+        (doctor_id, check_department, department_id, department_id),
+    )
+    doctor = cursor.fetchone()
+    if doctor is None:
+        raise ScheduleUnavailable
+    return doctor
+
+
+def create_schedule(doctor_id, visit_date, remaining_slots, time_slot="FULL"):
+    with transaction() as cursor:
+        doctor = eligible_doctor(cursor, doctor_id)
         cursor.execute(
-            "INSERT INTO schedules (doctor_id, visit_date, remaining_slots) VALUES (%s, %s, %s)",
-            (doctor_id, visit_date, remaining_slots),
+            """
+            INSERT INTO schedules (doctor_id, visit_date, time_slot, remaining_slots, department_id)
+            VALUES (%s, %s, %s, %s, %s)
+            """,
+            (doctor_id, visit_date, time_slot, remaining_slots, doctor["department_id"]),
         )
         return cursor.lastrowid
 
 
-def update_schedule(schedule_id, doctor_id, visit_date):
-    with get_db().cursor() as cursor:
+def update_schedule(schedule_id, doctor_id, visit_date, time_slot="FULL"):
+    with transaction() as cursor:
+        schedule = lock_schedule(cursor, schedule_id)
+        if schedule is None:
+            return False
+        # Booking and cancellation lock the same schedule first. The locking
+        # read sees any registration committed while this request was waiting.
         cursor.execute(
-            "UPDATE schedules SET doctor_id = %s, visit_date = %s WHERE id = %s",
-            (doctor_id, visit_date, schedule_id),
+            "SELECT id FROM registrations WHERE schedule_id = %s AND status <> 'cancelled' LIMIT 1 FOR SHARE",
+            (schedule_id,),
         )
-        return cursor.rowcount
+        if cursor.fetchone():
+            raise ScheduleLocked
+        if (doctor_id, visit_date, time_slot) != (schedule["doctor_id"], schedule["visit_date"], schedule["time_slot"]):
+            doctor = eligible_doctor(cursor, doctor_id)
+            cursor.execute(
+                """
+                UPDATE schedules SET doctor_id = %s, visit_date = %s, time_slot = %s, department_id = %s
+                WHERE id = %s
+                """,
+                (doctor_id, visit_date, time_slot, doctor["department_id"], schedule_id),
+            )
+        return True
 
 
 def adjust_schedule_slots(schedule_id, delta):
-    with get_db().cursor() as cursor:
-        # MySQL applies the delta to the same row that the booking transaction locks.
+    with transaction() as cursor:
+        if lock_schedule(cursor, schedule_id) is None:
+            return False
+        max_slots = MAX_REMAINING_SLOTS
+        if delta > 0:
+            cursor.execute(
+                "SELECT COUNT(*) AS booked FROM registrations WHERE schedule_id = %s AND status = 'booked'",
+                (schedule_id,),
+            )
+            max_slots -= cursor.fetchone()["booked"]
         cursor.execute(
             """
-            UPDATE schedules
-            SET remaining_slots = remaining_slots + %s
+            UPDATE schedules SET remaining_slots = remaining_slots + %s
             WHERE id = %s AND remaining_slots + %s BETWEEN 0 AND %s
             """,
-            (delta, schedule_id, delta, MAX_REMAINING_SLOTS),
+            (delta, schedule_id, delta, max_slots),
         )
         return cursor.rowcount == 1
 
 
 def create_registration(patient_id, schedule_id):
-    connection = get_db()
-    connection.start_transaction()
-    try:
-        with connection.cursor() as cursor:
-            # InnoDB locks the schedule row and checks availability for each writer.
-            cursor.execute(
-                """
-                UPDATE schedules
-                SET remaining_slots = remaining_slots - 1
-                WHERE id = %s AND remaining_slots > 0 AND visit_date >= CURRENT_DATE
-                """,
-                (schedule_id,),
-            )
-            if cursor.rowcount != 1:
-                raise ScheduleUnavailable
+    with transaction() as cursor:
+        schedule = lock_schedule(cursor, schedule_id)
+        if schedule is None:
+            raise ScheduleUnavailable
+        doctor = eligible_doctor(cursor, schedule["doctor_id"], schedule["department_id"])
+        cursor.execute(
+            """
+            UPDATE schedules SET remaining_slots = remaining_slots - 1
+            WHERE id = %s AND remaining_slots > 0 AND visit_date >= CURRENT_DATE
+            """,
+            (schedule_id,),
+        )
+        if cursor.rowcount != 1:
+            raise ScheduleUnavailable
+        cursor.execute(
+            "INSERT INTO registrations (patient_id, schedule_id, actual_fee) VALUES (%s, %s, %s)",
+            (patient_id, schedule_id, doctor["registration_fee"]),
+        )
+        return cursor.lastrowid
 
-            cursor.execute(
-                "INSERT INTO registrations (patient_id, schedule_id) VALUES (%s, %s)",
-                (patient_id, schedule_id),
-            )
-            registration_id = cursor.lastrowid
-        connection.commit()
-    except Exception:
-        connection.rollback()
-        raise
-    return registration_id
+
+def cancel_registration(registration_id):
+    registration = fetch_one("SELECT schedule_id FROM registrations WHERE id = %s", (registration_id,))
+    if registration is None:
+        raise RegistrationNotFound
+    schedule_id = registration["schedule_id"]
+    with transaction() as cursor:
+        schedule = lock_schedule(cursor, schedule_id)
+        cursor.execute(
+            """
+            UPDATE registrations AS r SET r.status = 'cancelled',
+                r.cancelled_doctor_id = %s, r.cancelled_department_id = %s,
+                r.cancelled_visit_date = %s, r.cancelled_time_slot = %s
+            WHERE r.id = %s AND r.status = 'booked'
+              AND NOT EXISTS (SELECT 1 FROM medical_records AS m WHERE m.registration_id = r.id)
+            """,
+            (schedule["doctor_id"], schedule["department_id"], schedule["visit_date"],
+             schedule["time_slot"], registration_id),
+        )
+        if cursor.rowcount != 1:
+            raise RegistrationClosed
+        if schedule["remaining_slots"] >= MAX_REMAINING_SLOTS:
+            raise SlotLimitExceeded
+        cursor.execute("UPDATE schedules SET remaining_slots = remaining_slots + 1 WHERE id = %s", (schedule_id,))
 
 
 REGISTRATION_COLUMNS = f"""
-    r.id, r.registered_at, r.status,
+    r.id, r.registered_at, r.status, r.actual_fee,
     p.id AS patient_id, p.name AS patient_name, {MASKED_PATIENT_IDENTITY},
-    s.id AS schedule_id, s.visit_date,
-    doc.id AS doctor_id, doc.name AS doctor_name, doc.title,
-    dept.id AS department_id, dept.name AS department_name
+    s.id AS schedule_id, COALESCE(r.cancelled_visit_date, s.visit_date) AS visit_date,
+    COALESCE(r.cancelled_time_slot, s.time_slot) AS time_slot,
+    doc.id AS doctor_id, st.name AS doctor_name, st.title,
+    dept.id AS department_id, dept.name AS department_name,
+    EXISTS (SELECT 1 FROM medical_records AS m WHERE m.registration_id = r.id) AS has_record
 """
 
 REGISTRATION_JOINS = """
     FROM registrations AS r
     JOIN patients AS p ON p.id = r.patient_id
     JOIN schedules AS s ON s.id = r.schedule_id
-    JOIN doctors AS doc ON doc.id = s.doctor_id
-    JOIN departments AS dept ON dept.id = doc.department_id
-"""
-
-MEDICAL_RECORD_COLUMNS = """
-    m.id, m.diagnosis, m.prescription, m.registration_id,
-    r.registered_at, r.status,
-    p.name AS patient_name,
-    s.visit_date,
-    doc.name AS doctor_name, doc.title,
-    dept.name AS department_name
+    JOIN doctors AS doc ON doc.id = COALESCE(r.cancelled_doctor_id, s.doctor_id)
+    JOIN staff AS st ON st.id = doc.staff_id
+    JOIN departments AS dept ON dept.id = COALESCE(r.cancelled_department_id, s.department_id)
 """
 
 
-def get_registration(registration_id):
-    """Registration detail with its patient, schedule, doctor and department."""
-    rows = fetch_all(
-        "SELECT" + REGISTRATION_COLUMNS + REGISTRATION_JOINS + "WHERE r.id = %s",
-        (registration_id,),
+def get_registration(registration_id, *, doctor_id=None):
+    return fetch_one(
+        "SELECT" + REGISTRATION_COLUMNS + REGISTRATION_JOINS
+        + " WHERE r.id = %s AND (%s IS NULL OR doc.id = %s)",
+        (registration_id, doctor_id, doctor_id),
     )
-    return rows[0] if rows else None
+
+
+def list_registrations(status=None):
+    return fetch_all(
+        "SELECT" + REGISTRATION_COLUMNS + REGISTRATION_JOINS
+        + " WHERE (%s IS NULL OR r.status = %s) ORDER BY r.id DESC",
+        (status, status),
+    )
 
 
 def get_medical_record(registration_id):
-    rows = fetch_all(
+    return fetch_one(
         """
-        SELECT id, diagnosis, prescription, registration_id
-        FROM medical_records
-        WHERE registration_id = %s
+        SELECT m.id, m.diagnosis, m.prescription, m.registration_id, m.doctor_id,
+               st.name AS attending_doctor
+        FROM medical_records AS m
+        LEFT JOIN doctors AS d ON d.id = m.doctor_id
+        LEFT JOIN staff AS st ON st.id = d.staff_id
+        WHERE m.registration_id = %s
         """,
         (registration_id,),
     )
-    return rows[0] if rows else None
 
 
-def list_medical_records(registration_id=None, patient_name=None, limit=100):
-    """Medical records joined with their registration context, newest first.
-
-    The patient name filter uses INSTR so '%' and '_' match literally instead of
-    acting as LIKE wildcards.
-    """
+def list_medical_records(registration_id=None, patient_name=None, *, doctor_id, limit=100):
     return fetch_all(
-        "SELECT"
-        + MEDICAL_RECORD_COLUMNS
-        + """
-        FROM medical_records AS m
-        JOIN registrations AS r ON r.id = m.registration_id
-        JOIN patients AS p ON p.id = r.patient_id
-        JOIN schedules AS s ON s.id = r.schedule_id
-        JOIN doctors AS doc ON doc.id = s.doctor_id
-        JOIN departments AS dept ON dept.id = doc.department_id
-        WHERE (%s IS NULL OR m.registration_id = %s)
+        """
+        SELECT m.id, m.diagnosis, m.prescription, m.registration_id, r.registered_at,
+               r.status, p.name AS patient_name, s.visit_date, st.name AS doctor_name,
+               st.title, dept.name AS department_name
+        """ + REGISTRATION_JOINS + """
+        JOIN medical_records AS m ON m.registration_id = r.id
+        WHERE s.doctor_id = %s AND (m.doctor_id = %s OR m.doctor_id IS NULL)
+          AND (%s IS NULL OR m.registration_id = %s)
           AND (%s IS NULL OR INSTR(p.name, %s) > 0)
-        ORDER BY m.id DESC
-        LIMIT %s
+        ORDER BY m.id DESC LIMIT %s
         """,
-        (registration_id, registration_id, patient_name, patient_name, limit),
+        (doctor_id, doctor_id, registration_id, registration_id, patient_name, patient_name, limit),
     )
 
 
-def list_registrations_without_record(limit=20):
-    """Registrations that still need a medical record, plus the unpaged total."""
-    rows = fetch_all(
-        "SELECT"
-        + REGISTRATION_COLUMNS
-        + REGISTRATION_JOINS
-        + """
-        WHERE NOT EXISTS (
-            SELECT 1 FROM medical_records AS m WHERE m.registration_id = r.id
-        )
-        ORDER BY s.visit_date DESC, r.id DESC
-        LIMIT %s
-        """,
-        (limit,),
-    )
-    totals = fetch_all(
-        """
-        SELECT COUNT(*) AS total
-        FROM registrations AS r
-        WHERE NOT EXISTS (
-            SELECT 1 FROM medical_records AS m WHERE m.registration_id = r.id
-        )
-        """
-    )
-    return rows, totals[0]["total"]
-
-
-def create_medical_record(registration_id, diagnosis, prescription):
-    """Insert the medical record and close the registration in one transaction.
-
-    The registration row is locked before the duplicate check, so two concurrent
-    submissions serialise here and the second one raises DuplicateMedicalRecord
-    instead of surfacing a raw unique-key error.
+def list_registrations_without_record(*, doctor_id, limit=20):
+    pending = """
+        WHERE s.doctor_id = %s AND r.status = 'booked'
+          AND NOT EXISTS (SELECT 1 FROM medical_records AS m WHERE m.registration_id = r.id)
     """
-    connection = get_db()
-    connection.start_transaction()
-    try:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT id FROM registrations WHERE id = %s FOR UPDATE",
-                (registration_id,),
-            )
-            if cursor.fetchone() is None:
-                raise RegistrationNotFound
+    rows = fetch_all(
+        "SELECT" + REGISTRATION_COLUMNS + REGISTRATION_JOINS + pending
+        + " ORDER BY s.visit_date DESC, r.id DESC LIMIT %s",
+        (doctor_id, limit),
+    )
+    total = fetch_one("SELECT COUNT(*) AS total" + REGISTRATION_JOINS + pending, (doctor_id,))
+    return rows, total["total"]
 
-            cursor.execute(
-                "SELECT id FROM medical_records WHERE registration_id = %s",
-                (registration_id,),
-            )
-            if cursor.fetchone() is not None:
-                raise DuplicateMedicalRecord
 
-            cursor.execute(
-                """
-                INSERT INTO medical_records (diagnosis, prescription, registration_id)
-                VALUES (%s, %s, %s)
-                """,
-                (diagnosis, prescription, registration_id),
-            )
-            record_id = cursor.lastrowid
-
-            cursor.execute(
-                "UPDATE registrations SET status = 'completed' WHERE id = %s",
-                (registration_id,),
-            )
-        connection.commit()
-    except Exception:
-        connection.rollback()
-        raise
-    return record_id
+def create_medical_record(registration_id, diagnosis, prescription, *, doctor_id):
+    with transaction() as cursor:
+        # Effective registrations prevent a reassignment of their schedule.
+        # Read schedule ownership under the same lock order as cancellation.
+        cursor.execute("SELECT schedule_id FROM registrations WHERE id = %s", (registration_id,))
+        registration = cursor.fetchone()
+        if registration is None:
+            raise RegistrationNotFound
+        schedule = lock_schedule(cursor, registration["schedule_id"])
+        if schedule["doctor_id"] != doctor_id:
+            raise RegistrationNotFound
+        eligible_doctor(cursor, doctor_id, check_department=False)
+        cursor.execute("SELECT status FROM registrations WHERE id = %s FOR UPDATE", (registration_id,))
+        status = cursor.fetchone()["status"]
+        cursor.execute("SELECT id FROM medical_records WHERE registration_id = %s FOR SHARE", (registration_id,))
+        if cursor.fetchone():
+            raise DuplicateMedicalRecord
+        if status != "booked":
+            raise RegistrationClosed
+        cursor.execute(
+            """
+            INSERT INTO medical_records (diagnosis, prescription, registration_id, doctor_id)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (diagnosis, prescription, registration_id, doctor_id),
+        )
+        record_id = cursor.lastrowid
+        cursor.execute("UPDATE registrations SET status = 'completed' WHERE id = %s", (registration_id,))
+        return record_id
 
 
 @click.command("init-db")
 @click.option("--seed", is_flag=True, help="Load the course demo data.")
 @with_appcontext
 def init_db_command(seed):
-    scripts = ["schema.sql", "seed.sql"] if seed else ["schema.sql"]
     try:
-        connection = get_db()
-        for script in scripts:
-            with connection.cursor() as cursor:
-                cursor.execute((SQL_DIRECTORY / script).read_text(encoding="utf-8"))
-                while cursor.nextset():
-                    pass
-    except mysql.connector.Error as error:
-        if "db" in g:
-            g.db.rollback()
+        prepare_database(get_db(), seed=seed)
+    except (mysql.connector.Error, RuntimeError) as error:
         raise click.ClickException(str(error)) from error
     click.echo("Database tables and demo data are ready." if seed else "Database tables are ready.")
-
-
-# ---------- 科室与医生（小孙）----------
-# 排班和挂号模块需要科室、医生数据时，可以直接调用下面的 list_* / get_* 函数。
 
 
 class DoctorNotFound(Exception):
@@ -378,10 +451,12 @@ class DoctorHasSchedules(Exception):
 
 
 DOCTOR_COLUMNS = """
-    SELECT d.id, d.name, d.title, d.department_id, dept.name AS department_name,
+    SELECT d.id, d.staff_id, st.name, st.title, st.department_id, st.status,
+           d.registration_fee, d.license_no, d.can_schedule, dept.name AS department_name,
            (SELECT COUNT(*) FROM schedules AS s WHERE s.doctor_id = d.id) AS schedule_count
     FROM doctors AS d
-    JOIN departments AS dept ON dept.id = d.department_id
+    JOIN staff AS st ON st.id = d.staff_id
+    JOIN departments AS dept ON dept.id = st.department_id
 """
 
 
@@ -397,9 +472,10 @@ def list_departments(keyword=None):
     pattern = like_pattern(keyword)
     return fetch_all(
         """
-        SELECT dept.id, dept.name, COUNT(d.id) AS doctor_count
+        SELECT dept.id, dept.name, dept.dept_category, dept.status, COUNT(d.id) AS doctor_count
         FROM departments AS dept
-        LEFT JOIN doctors AS d ON d.department_id = dept.id
+        LEFT JOIN staff AS st ON st.department_id = dept.id
+        LEFT JOIN doctors AS d ON d.staff_id = st.id
         WHERE %s IS NULL OR dept.name LIKE %s
         GROUP BY dept.id, dept.name
         ORDER BY dept.id
@@ -409,19 +485,25 @@ def list_departments(keyword=None):
 
 
 def get_department(department_id):
-    rows = fetch_all("SELECT id, name FROM departments WHERE id = %s", (department_id,))
+    rows = fetch_all("SELECT id, name, dept_category, status FROM departments WHERE id = %s", (department_id,))
     return rows[0] if rows else None
 
 
-def create_department(name):
+def create_department(name, category="clinical", status="active"):
     with get_db().cursor() as cursor:
-        cursor.execute("INSERT INTO departments (name) VALUES (%s)", (name,))
+        cursor.execute(
+            "INSERT INTO departments (name, dept_category, status) VALUES (%s, %s, %s)",
+            (name, category, status),
+        )
         return cursor.lastrowid
 
 
-def rename_department(department_id, name):
+def update_department(department_id, name, category, status):
     with get_db().cursor() as cursor:
-        cursor.execute("UPDATE departments SET name = %s WHERE id = %s", (name, department_id))
+        cursor.execute(
+            "UPDATE departments SET name = %s, dept_category = %s, status = %s WHERE id = %s",
+            (name, category, status, department_id),
+        )
 
 
 def list_doctors(department_id=None, keyword=None):
@@ -429,8 +511,8 @@ def list_doctors(department_id=None, keyword=None):
     return fetch_all(
         DOCTOR_COLUMNS
         + """
-        WHERE (%s IS NULL OR d.department_id = %s)
-          AND (%s IS NULL OR d.name LIKE %s)
+        WHERE (%s IS NULL OR st.department_id = %s)
+          AND (%s IS NULL OR st.name LIKE %s)
         ORDER BY dept.id, d.id
         """,
         (department_id, department_id, pattern, pattern),
@@ -442,41 +524,43 @@ def get_doctor(doctor_id):
     return rows[0] if rows else None
 
 
-def create_doctor(name, title, department_id):
-    with get_db().cursor() as cursor:
+def create_doctor(name, title, department_id, *, fee=0, license_no=None):
+    with transaction() as cursor:
         cursor.execute(
-            "INSERT INTO doctors (name, title, department_id) VALUES (%s, %s, %s)",
-            (name, title, department_id),
+            """
+            INSERT INTO staff (staff_no, name, title, department_id, staff_category, employment_type)
+            VALUES (%s, %s, %s, %s, 'doctor', 'contract')
+            """,
+            (uuid4().hex, name, title, department_id),
+        )
+        cursor.execute(
+            "INSERT INTO doctors (staff_id, registration_fee, license_no) VALUES (%s, %s, %s)",
+            (cursor.lastrowid, fee, license_no),
         )
         return cursor.lastrowid
 
 
-def update_doctor(doctor_id, name, title, department_id):
-    """Save a doctor; the department may change only while the doctor has no schedules."""
-    connection = get_db()
-    connection.start_transaction()
-    try:
-        with connection.cursor() as cursor:
-            # Locking the doctor row makes a concurrent new schedule for this doctor wait
-            # (its foreign key check needs the same row), so the check below stays true.
-            cursor.execute(
-                "SELECT department_id FROM doctors WHERE id = %s FOR UPDATE", (doctor_id,)
-            )
-            rows = cursor.fetchall()
-            if not rows:
-                raise DoctorNotFound
-            if rows[0][0] != department_id:
-                cursor.execute(
-                    "SELECT 1 FROM schedules WHERE doctor_id = %s LIMIT 1 FOR SHARE",
-                    (doctor_id,),
-                )
-                if cursor.fetchall():
-                    raise DoctorHasSchedules
-            cursor.execute(
-                "UPDATE doctors SET name = %s, title = %s, department_id = %s WHERE id = %s",
-                (name, title, department_id, doctor_id),
-            )
-        connection.commit()
-    except Exception:
-        connection.rollback()
-        raise
+def update_doctor(doctor_id, name, title, department_id, *, fee=0, license_no=None):
+    with transaction() as cursor:
+        cursor.execute(
+            """
+            SELECT d.staff_id, st.department_id FROM doctors AS d
+            JOIN staff AS st ON st.id = d.staff_id WHERE d.id = %s FOR UPDATE
+            """,
+            (doctor_id,),
+        )
+        doctor = cursor.fetchone()
+        if doctor is None:
+            raise DoctorNotFound
+        if doctor["department_id"] != department_id:
+            cursor.execute("SELECT 1 FROM schedules WHERE doctor_id = %s LIMIT 1", (doctor_id,))
+            if cursor.fetchone():
+                raise DoctorHasSchedules
+        cursor.execute(
+            "UPDATE staff SET name = %s, title = %s, department_id = %s WHERE id = %s",
+            (name, title, department_id, doctor["staff_id"]),
+        )
+        cursor.execute(
+            "UPDATE doctors SET registration_fee = %s, license_no = %s WHERE id = %s",
+            (fee, license_no, doctor_id),
+        )

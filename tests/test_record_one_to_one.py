@@ -5,7 +5,7 @@ import mysql.connector
 import pytest
 from mysql.connector import errorcode
 
-from helpers import add_record, book, csrf_token, record_url, scalar
+from helpers import add_record, book, record_url, scalar, use_account
 
 from hospital import db as database
 
@@ -38,7 +38,7 @@ def test_concurrent_submissions_keep_single_record(app, seed):
 
     def submit(index):
         try:
-            client = app.test_client()
+            client = use_account(app.test_client(), "doctor")
             client.get(record_url(registration_id))
             with client.session_transaction() as session:
                 token = session.get("csrf_token", "")
@@ -78,9 +78,9 @@ def test_data_layer_duplicate_detected(app, seed):
     registration_id = book(seed)
 
     with app.app_context():
-        database.create_medical_record(registration_id, "首诊诊断", "首诊处方")
+        database.create_medical_record(registration_id, "首诊诊断", "首诊处方", doctor_id=1)
         with pytest.raises(database.DuplicateMedicalRecord):
-            database.create_medical_record(registration_id, "重复诊断", "重复处方")
+            database.create_medical_record(registration_id, "重复诊断", "重复处方", doctor_id=1)
 
     assert (
         scalar(

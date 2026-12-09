@@ -1,7 +1,13 @@
 <label for="doctor_id">出诊医生
-    <select id="doctor_id" name="doctor_id" required>
+    <select id="doctor_id" name="doctor_id" required {% if schedule and schedule.has_registrations %}disabled{% endif %}>
         <option value="">请选择医生</option>
-        {% for doctor in doctors %}
+        {% if schedule and schedule.has_registrations %}
+            <option value="{{ schedule.doctor_id }}" selected>{{ schedule.doctor_name }}</option>
+        {% endif %}
+        {% if schedule and not schedule.has_registrations and schedule.doctor_id not in doctors|map(attribute='id')|list %}
+            <option value="{{ schedule.doctor_id }}" disabled {% if schedule.doctor_id == draft.doctor_id %}selected{% endif %}>{{ schedule.doctor_name }}（当前不可排班）</option>
+        {% endif %}
+        {% for doctor in doctors if not schedule or not schedule.has_registrations %}
             <option value="{{ doctor.id }}" {% if doctor.id == draft.doctor_id %}selected{% endif %}>
                 {{ doctor.name }}（{{ doctor.department_name }}）
             </option>
@@ -10,5 +16,12 @@
 </label>
 <label for="visit_date">出诊日期
     <input class="text-field" type="date" id="visit_date" name="visit_date"
-           value="{{ draft.visit_date or '' }}" required>
+           value="{{ draft.visit_date or '' }}" required {% if schedule and schedule.has_registrations %}disabled{% endif %}>
+</label>
+<label for="time_slot">出诊时段
+    <select id="time_slot" name="time_slot" required {% if schedule and schedule.has_registrations %}disabled{% endif %}>
+        {% for value, label in time_slot_labels.items() %}
+        <option value="{{ value }}" {% if draft.time_slot == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+    </select>
 </label>

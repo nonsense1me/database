@@ -10,35 +10,15 @@
 地址默认 http://127.0.0.1:5000，可用环境变量 BASE_URL 修改。
 """
 import argparse
-import http.cookiejar
-import os
 import re
 import sys
 import urllib.error
 import urllib.parse
-import urllib.request
 
-BASE_URL = os.environ.get("BASE_URL", "http://127.0.0.1:5000").rstrip("/")
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
+from smoke_session import BASE_URL, Session
 
 
-opener = urllib.request.build_opener(
-    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), NoRedirect
-)
 failures = []
-
-
-def request(path, data=None):
-    body = urllib.parse.urlencode(data).encode("utf-8") if data is not None else None
-    try:
-        with opener.open(BASE_URL + path, data=body, timeout=10) as response:
-            return response.status, response.read().decode("utf-8"), response.headers
-    except urllib.error.HTTPError as error:
-        return error.code, error.read().decode("utf-8"), error.headers
 
 
 def check(label, condition, detail=""):
@@ -52,10 +32,12 @@ def first_id(text, pattern):
     return int(match.group(1)) if match else None
 
 
-def read_only_checks():
-    status, text, _ = request("/")
+def read_only_checks(admin, registrar):
+    request = admin.request
+    status, text, _ = registrar.request("/")
     check("挂号页可以打开", status == 200 and "预约挂号" in text, "HTTP {}".format(status))
-    check("挂号页导航里有科室管理和医生管理", 'href="/departments"' in text and 'href="/doctors"' in text)
+    _, text, _ = request("/departments")
+    check("管理员导航里有科室管理和医生管理", 'href="/departments"' in text and 'href="/doctors"' in text)
 
     status, text, _ = request("/static/styles.css")
     check("样式表可以加载", status == 200 and ".data-table" in text, "HTTP {}".format(status))
@@ -71,7 +53,7 @@ def read_only_checks():
     if department_id is not None:
         status, text, _ = request("/departments/{}/edit".format(department_id))
         check("编辑科室表单可以打开", status == 200 and "编辑科室" in text, "HTTP {}".format(status))
-        status, text, _ = request("/?department={}".format(department_id))
+        status, text, _ = registrar.request("/?department={}".format(department_id))
         check("挂号页按科室筛选可以打开", status == 200, "HTTP {}".format(status))
         status, text, _ = request("/doctors?department={}".format(department_id))
         check("医生列表按科室筛选可以打开", status == 200, "HTTP {}".format(status))
@@ -102,7 +84,8 @@ def read_only_checks():
     check("没有 CSRF 令牌的提交被拒绝", status == 403, "HTTP {}".format(status))
 
 
-def booking_check(schedule_id, patient_id):
+def booking_check(registrar, schedule_id, patient_id):
+    request = registrar.request
     path = "/?schedule={}".format(schedule_id)
     status, text, _ = request(path)
     token = re.search(r'name="csrf_token" value="([^"]+)"', text)
@@ -138,9 +121,11 @@ def main():
     )
     args = parser.parse_args()
     try:
-        read_only_checks()
+        admin = Session().login("admin")
+        registrar = Session().login("registrar")
+        read_only_checks(admin, registrar)
         if args.book:
-            booking_check(*args.book)
+            booking_check(registrar, *args.book)
     except urllib.error.URLError as error:
         print("无法连接 {}：{}。请先启动应用。".format(BASE_URL, error.reason))
         return 2

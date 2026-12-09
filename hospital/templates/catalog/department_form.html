@@ -31,6 +31,16 @@
             <p class="field-hint">必填，最多 {{ max_length }} 个字，不能和已有科室重名。</p>
         </div>
         <div class="actions">
+            <label>科室类别 <select name="dept_category">
+                {% for value, label in categories.items() %}
+                <option value="{{ value }}" {% if values.dept_category == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select></label>
+            <label>状态 <select name="status">
+                {% for value, label in statuses.items() %}
+                <option value="{{ value }}" {% if values.status == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select></label>
             <button class="button button-primary button-inline" type="submit">保存</button>
             <a class="button button-secondary" href="{{ url_for('catalog.list_departments') }}">取消</a>
         </div>

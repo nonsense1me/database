@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}挂号管理 · 医院挂号系统{% endblock %}
+{% block content %}
+<div class="page-heading"><h1>挂号管理</h1></div>
+{% for message in get_flashed_messages() %}<p class="notice notice-success" role="status">{{ message }}</p>{% endfor %}
+<section class="panel booking-panel">
+    <form class="filter-form" method="get">
+        <label>状态
+            <select name="status">
+                <option value="">全部</option>
+                {% for value, label in statuses.items() %}
+                <option value="{{ value }}"{% if status == value %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <button class="button button-primary" type="submit">筛选</button>
+    </form>
+    <div class="table-scroll">
+        <table>
+            <thead><tr><th>挂号单号</th><th>患者</th><th>科室 / 医生</th><th>出诊时间</th><th>费用快照</th><th>状态</th><th>操作</th></tr></thead>
+            <tbody>
+            {% for r in registrations %}
+                <tr>
+                    <td>{{ r.id }}</td><td>{{ r.patient_name }}</td>
+                    <td>{{ r.department_name }} / {{ r.doctor_name }}</td>
+                    <td>{{ r.visit_date }} {{ time_slot_labels[r.time_slot] }}</td>
+                    <td>{{ '¥%.2f'|format(r.actual_fee) if r.actual_fee is not none else '历史费用未知' }}</td>
+                    <td>{{ statuses[r.status] }}</td>
+                    <td>{% if r.status == 'booked' and not r.has_record %}
+                        <form method="post" action="{{ url_for('registrations.cancel', registration_id=r.id) }}">
+                            <input type="hidden" name="csrf_token" value="{{ form_csrf_token() }}">
+                            <button class="button button-secondary" type="submit">退号</button>
+                        </form>
+                    {% endif %}</td>
+                </tr>
+            {% else %}
+                <tr><td colspan="7">没有符合条件的挂号。</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

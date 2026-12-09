@@ -39,7 +39,7 @@
                     {% for department in departments %}
                         <tr>
                             <td class="cell-id">{{ department.id }}</td>
-                            <td>{{ department.name }}</td>
+                            <td>{{ department.name }}（{{ categories[department.dept_category] }} · {{ statuses[department.status] }}）</td>
                             <td>
                                 {% if department.doctor_count %}
                                     <a href="{{ url_for('catalog.list_doctors', department=department.id) }}">{{ department.doctor_count }} 位医生</a>

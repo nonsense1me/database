@@ -22,13 +22,15 @@
                 <div><dt>患者</dt><dd>{{ registration.patient_name }}（{{ registration.masked_identity_number }}）</dd></div>
                 <div><dt>科室</dt><dd>{{ registration.department_name }}</dd></div>
                 <div><dt>医生</dt><dd>{{ registration.doctor_name }}<span class="muted"> {{ registration.title }}</span></dd></div>
-                <div><dt>出诊日期</dt><dd>{{ registration.visit_date.isoformat() }}</dd></div>
+                <div><dt>出诊日期</dt><dd>{{ registration.visit_date.isoformat() }} {{ time_slot_labels[registration.time_slot] }}</dd></div>
                 <div><dt>挂号时间</dt><dd>{{ registration.registered_at.strftime('%Y-%m-%d %H:%M:%S') }}</dd></div>
                 <div>
                     <dt>挂号状态</dt>
                     <dd>
                         {% if registration.status == 'completed' %}
                             <span class="badge badge-done">已完成</span>
+                        {% elif registration.status == 'cancelled' %}
+                            <span class="badge">已取消</span>
                         {% else %}
                             <span class="badge badge-open">已挂号</span>
                         {% endif %}
@@ -42,7 +44,7 @@
         {% if record %}
             <div class="panel-header">
                 <h2 id="record-heading">病历内容</h2>
-                <p class="muted">病历编号 {{ record.id }}；一条挂号单只对应一份病历。</p>
+                <p class="muted">病历编号 {{ record.id }} · 接诊医生 {{ record.attending_doctor or "历史接诊医生未知" }}</p>
             </div>
             <div class="record-body">
                 <h3>诊断结果</h3>
@@ -52,8 +54,9 @@
             </div>
             <div class="record-actions">
                 <a class="button button-secondary" href="{{ url_for('records.list_records') }}">返回病历管理</a>
-                <a class="button button-secondary" href="{{ url_for('index') }}">返回挂号页</a>
             </div>
+        {% elif registration.status != 'booked' %}
+            <p class="muted">该挂号已关闭，无法录入病历。</p>
         {% else %}
             <div class="panel-header">
                 <h2 id="record-heading">填写病历</h2>

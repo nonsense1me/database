@@ -46,7 +46,7 @@
                             <div class="doctor">{{ slot.doctor_name }} <span>{{ slot.title }}</span></div>
                             <div class="slot-meta">
                                 <span>{{ slot.department_name }}</span>
-                                <time datetime="{{ slot.visit_date.isoformat() }}">{{ slot.visit_date.isoformat() }}</time>
+                                <time datetime="{{ slot.visit_date.isoformat() }}">{{ slot.visit_date.isoformat() }}</time> {{ time_slot_labels[slot.time_slot] }}
                             </div>
                         </div>
                         {% if slot.remaining_slots > 0 %}
@@ -76,7 +76,8 @@
             <dl class="booking-summary">
                 <div><dt>科室</dt><dd>{{ selected_schedule.department_name }}</dd></div>
                 <div><dt>医生</dt><dd>{{ selected_schedule.doctor_name }}</dd></div>
-                <div><dt>出诊日期</dt><dd>{{ selected_schedule.visit_date.isoformat() }}</dd></div>
+                <div><dt>出诊日期</dt><dd>{{ selected_schedule.visit_date.isoformat() }} {{ time_slot_labels[selected_schedule.time_slot] }}</dd></div>
+                <div><dt>挂号费</dt><dd>¥{{ '%.2f'|format(selected_schedule.registration_fee) }}</dd></div>
             </dl>
             {% if selected_schedule.remaining_slots == 0 %}
                 <p class="muted">这个排班已约满，请选择其他排班。</p>

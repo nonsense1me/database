@@ -20,6 +20,7 @@ import mysql.connector
 from mysql.connector import errorcode
 
 from hospital import create_app
+from helpers import TEST_PASSWORD_HASH
 
 PREFIX = "自动测试"
 DEPT_A = PREFIX + "科室甲"
@@ -72,12 +73,33 @@ def ensure_department(name):
 
 
 def ensure_doctor(name, department_id):
-    rows = query("SELECT id FROM doctors WHERE name = %s ORDER BY id LIMIT 1", (name,))
+    rows = query("SELECT d.id FROM doctors AS d JOIN staff AS st ON st.id = d.staff_id WHERE st.name = %s", (name,))
     if rows:
         return rows[0][0]
+    staff_id = execute(
+        """
+        INSERT INTO staff (staff_no, name, title, department_id, staff_category, employment_type)
+        VALUES (%s, %s, %s, %s, 'doctor', 'contract')
+        """,
+        (uuid.uuid4().hex, name, TITLE, department_id),
+    )
+    return execute("INSERT INTO doctors (staff_id) VALUES (%s)", (staff_id,))
+
+
+def ensure_account(role, department_id):
+    rows = query("SELECT id FROM sys_accounts WHERE username = %s", ("catalog-test-" + role,))
+    if rows:
+        return rows[0][0]
+    staff_id = execute(
+        """
+        INSERT INTO staff (staff_no, name, title, department_id, staff_category, employment_type)
+        VALUES (%s, %s, '职员', %s, 'administration', 'contract')
+        """,
+        (uuid.uuid4().hex, role, department_id),
+    )
     return execute(
-        "INSERT INTO doctors (name, title, department_id) VALUES (%s, %s, %s)",
-        (name, TITLE, department_id),
+        "INSERT INTO sys_accounts (staff_id, username, password_hash, role) VALUES (%s, %s, %s, %s)",
+        (staff_id, "catalog-test-" + role, TEST_PASSWORD_HASH, role),
     )
 
 
@@ -91,13 +113,15 @@ def setUpModule():
     fixtures["dept_a"] = ensure_department(DEPT_A)
     fixtures["dept_b"] = ensure_department(DEPT_B)
     fixtures["dept_rename"] = ensure_department(DEPT_RENAME)
+    fixtures["admin"] = ensure_account("admin", fixtures["dept_a"])
+    fixtures["registrar"] = ensure_account("registrar", fixtures["dept_a"])
     fixtures["doctor_free"] = ensure_doctor(DOCTOR_FREE, fixtures["dept_a"])
     fixtures["doctor_busy"] = ensure_doctor(DOCTOR_BUSY, fixtures["dept_a"])
     fixtures["doctor_other"] = ensure_doctor(DOCTOR_OTHER, fixtures["dept_b"])
     if not query("SELECT 1 FROM schedules WHERE doctor_id = %s", (fixtures["doctor_busy"],)):
         execute(
-            "INSERT INTO schedules (visit_date, remaining_slots, doctor_id) VALUES (%s, 0, %s)",
-            (PAST_VISIT_DATE, fixtures["doctor_busy"]),
+            "INSERT INTO schedules (visit_date, remaining_slots, doctor_id, department_id) VALUES (%s, 0, %s, %s)",
+            (PAST_VISIT_DATE, fixtures["doctor_busy"], fixtures["dept_a"]),
         )
 
 
@@ -116,7 +140,7 @@ def reset_fixtures():
         ("doctor_other", DOCTOR_OTHER, "dept_b"),
     ):
         execute(
-            "UPDATE doctors SET name = %s, title = %s, department_id = %s WHERE id = %s",
+            "UPDATE staff SET name = %s, title = %s, department_id = %s WHERE id = (SELECT staff_id FROM doctors WHERE id = %s)",
             (name, TITLE, fixtures[department], fixtures[key]),
         )
 
@@ -131,7 +155,7 @@ def department_name(department_id):
 
 def doctor_row(doctor_id):
     return query(
-        "SELECT name, title, department_id FROM doctors WHERE id = %s", (doctor_id,)
+        "SELECT st.name, st.title, st.department_id FROM doctors AS d JOIN staff AS st ON st.id = d.staff_id WHERE d.id = %s", (doctor_id,)
     )[0]
 
 
@@ -140,7 +164,7 @@ def count_departments(name):
 
 
 def count_doctors(name):
-    return query("SELECT COUNT(*) FROM doctors WHERE name = %s", (name,))[0][0]
+    return query("SELECT COUNT(*) FROM doctors AS d JOIN staff AS st ON st.id = d.staff_id WHERE st.name = %s", (name,))[0][0]
 
 
 class ModuleTestCase(unittest.TestCase):
@@ -152,6 +176,11 @@ class ModuleTestCase(unittest.TestCase):
     def setUp(self):
         reset_fixtures()
         self.client = self.app.test_client()
+        self.use_account("admin")
+
+    def use_account(self, role):
+        with self.client.session_transaction() as session:
+            session["account_id"] = fixtures[role]
 
     def page(self, path):
         response = self.client.get(path)
@@ -354,7 +383,7 @@ class DoctorCreateTests(ModuleTestCase):
         response, _ = self.submit("/doctors/new", data)
         _, text = self.follow(response)
         rows = query(
-            "SELECT title, department_id FROM doctors WHERE name = %s", (data["name"],)
+            "SELECT st.title, st.department_id FROM doctors AS d JOIN staff AS st ON st.id = d.staff_id WHERE st.name = %s", (data["name"],)
         )
         self.assertEqual(rows, [(TITLE, fixtures["dept_b"])])
         self.assertIn("已添加", text)
@@ -543,10 +572,11 @@ class DatabaseConstraintTests(ModuleTestCase):
             execute("INSERT INTO departments (name) VALUES (%s)", (DEPT_A,))
         self.assertEqual(raised.exception.errno, errorcode.ER_DUP_ENTRY)
 
-    def test_doctor_must_reference_an_existing_department(self):
+    def test_staff_must_reference_an_existing_department(self):
         with self.assertRaises(mysql.connector.IntegrityError) as raised:
             execute(
-                "INSERT INTO doctors (name, title, department_id) VALUES (%s, %s, %s)",
+                "INSERT INTO staff (staff_no, name, title, department_id, staff_category, employment_type) "
+                "VALUES ('MISSING-DEP', %s, %s, %s, 'doctor', 'contract')",
                 (PREFIX + "无科室医生", TITLE, MISSING_ID),
             )
         # MySQL 对权限较小的账号返回通用的 1216，对其他账号返回 1452，两者都表示外键拦截。
@@ -576,18 +606,21 @@ class BookingPageTests(ModuleTestCase):
                 self.assertEqual(self.client.head(path).status_code, 200)
 
     def test_booking_page_lists_maintained_departments(self):
+        self.use_account("registrar")
         response, text = self.page("/")
         self.assertEqual(response.status_code, 200)
         self.assertIn(DEPT_A, text)
         self.assertIn("预约挂号", text)
 
     def test_booking_page_filters_doctors_by_department(self):
+        self.use_account("registrar")
         response, text = self.page("/?department={}".format(fixtures["dept_a"]))
         self.assertEqual(response.status_code, 200)
         self.assertIn(DOCTOR_FREE, text)
         self.assertNotIn(DOCTOR_OTHER, text)
 
     def test_booking_page_accepts_doctor_filter(self):
+        self.use_account("registrar")
         response, text = self.page(
             "/?department={}&doctor={}".format(fixtures["dept_a"], fixtures["doctor_busy"])
         )
@@ -595,7 +628,7 @@ class BookingPageTests(ModuleTestCase):
         self.assertIn("当前条件下没有出诊排班", text)
 
     def test_navigation_links_to_both_maintenance_pages(self):
-        _, text = self.page("/")
+        _, text = self.page("/departments")
         self.assertIn('href="/departments"', text)
         self.assertIn('href="/doctors"', text)
 

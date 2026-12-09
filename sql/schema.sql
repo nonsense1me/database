@@ -1,25 +1,45 @@
 CREATE TABLE IF NOT EXISTS departments (
     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(60) NOT NULL,
+    dept_category ENUM('clinical', 'nursing', 'pharmacy', 'technical', 'administration', 'support') NOT NULL DEFAULT 'clinical',
+    status ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
     CONSTRAINT uq_departments_name UNIQUE (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS staff (
+    id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    staff_no VARCHAR(32) NOT NULL UNIQUE,
+    name VARCHAR(60) NOT NULL,
+    id_card CHAR(18) CHARACTER SET ascii COLLATE ascii_bin UNIQUE,
+    department_id INT UNSIGNED NOT NULL,
+    staff_category ENUM('doctor', 'nurse', 'pharmacist', 'technician', 'administration', 'support') NOT NULL,
+    title VARCHAR(60) NOT NULL,
+    employment_type ENUM('established', 'contract', 'resident', 'intern') NOT NULL,
+    status ENUM('active', 'on_leave', 'departed') NOT NULL DEFAULT 'active',
+    CONSTRAINT fk_staff_department FOREIGN KEY (department_id) REFERENCES departments (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS doctors (
     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    name VARCHAR(60) NOT NULL,
-    title VARCHAR(60) NOT NULL,
-    department_id INT UNSIGNED NOT NULL,
-    CONSTRAINT fk_doctors_department FOREIGN KEY (department_id) REFERENCES departments (id)
+    staff_id INT UNSIGNED NOT NULL UNIQUE,
+    license_no VARCHAR(40) UNIQUE,
+    registration_fee DECIMAL(8,2) NOT NULL DEFAULT 0,
+    can_schedule BOOLEAN NOT NULL DEFAULT TRUE,
+    CONSTRAINT ck_doctors_fee CHECK (registration_fee >= 0),
+    CONSTRAINT fk_doctors_staff FOREIGN KEY (staff_id) REFERENCES staff (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS schedules (
     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     visit_date DATE NOT NULL,
+    time_slot ENUM('AM', 'PM', 'FULL') NOT NULL DEFAULT 'FULL',
     remaining_slots INT NOT NULL,
     doctor_id INT UNSIGNED NOT NULL,
-    CONSTRAINT uq_schedules_doctor_date UNIQUE (doctor_id, visit_date),
+    department_id INT UNSIGNED NOT NULL,
+    CONSTRAINT uq_schedules_doctor_date_slot UNIQUE (doctor_id, visit_date, time_slot),
     CONSTRAINT ck_schedules_nonnegative CHECK (remaining_slots >= 0),
     CONSTRAINT fk_schedules_doctor FOREIGN KEY (doctor_id) REFERENCES doctors (id),
+    CONSTRAINT fk_schedules_department FOREIGN KEY (department_id) REFERENCES departments (id),
     INDEX ix_schedules_visit_date (visit_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -33,12 +53,23 @@ CREATE TABLE IF NOT EXISTS patients (
 CREATE TABLE IF NOT EXISTS registrations (
     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     registered_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    status ENUM('booked', 'completed') NOT NULL DEFAULT 'booked',
+    status ENUM('booked', 'completed', 'cancelled') NOT NULL DEFAULT 'booked',
+    actual_fee DECIMAL(8,2),
+    cancelled_doctor_id INT UNSIGNED,
+    cancelled_department_id INT UNSIGNED,
+    cancelled_visit_date DATE,
+    cancelled_time_slot ENUM('AM', 'PM', 'FULL'),
     patient_id INT UNSIGNED NOT NULL,
     schedule_id INT UNSIGNED NOT NULL,
-    CONSTRAINT uq_registrations_patient_schedule UNIQUE (patient_id, schedule_id),
+    effective_patient_id INT UNSIGNED GENERATED ALWAYS AS (
+        CASE WHEN status <> 'cancelled' THEN patient_id END
+    ) VIRTUAL,
+    CONSTRAINT uq_registrations_effective UNIQUE (schedule_id, effective_patient_id),
+    CONSTRAINT ck_registrations_fee CHECK (actual_fee >= 0),
     CONSTRAINT fk_registrations_patient FOREIGN KEY (patient_id) REFERENCES patients (id),
-    CONSTRAINT fk_registrations_schedule FOREIGN KEY (schedule_id) REFERENCES schedules (id)
+    CONSTRAINT fk_registrations_schedule FOREIGN KEY (schedule_id) REFERENCES schedules (id),
+    CONSTRAINT fk_cancelled_doctor FOREIGN KEY (cancelled_doctor_id) REFERENCES doctors (id),
+    CONSTRAINT fk_cancelled_department FOREIGN KEY (cancelled_department_id) REFERENCES departments (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS medical_records (
@@ -46,6 +77,17 @@ CREATE TABLE IF NOT EXISTS medical_records (
     diagnosis TEXT NOT NULL,
     prescription TEXT NOT NULL,
     registration_id INT UNSIGNED NOT NULL,
+    doctor_id INT UNSIGNED,
     CONSTRAINT uq_medical_records_registration UNIQUE (registration_id),
-    CONSTRAINT fk_medical_records_registration FOREIGN KEY (registration_id) REFERENCES registrations (id)
+    CONSTRAINT fk_medical_records_registration FOREIGN KEY (registration_id) REFERENCES registrations (id),
+    CONSTRAINT fk_medical_records_doctor FOREIGN KEY (doctor_id) REFERENCES doctors (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS sys_accounts (
+    id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    staff_id INT UNSIGNED NOT NULL UNIQUE,
+    username VARCHAR(60) NOT NULL UNIQUE,
+    password_hash VARCHAR(255) NOT NULL,
+    role ENUM('admin', 'registrar', 'doctor') NOT NULL,
+    CONSTRAINT fk_accounts_staff FOREIGN KEY (staff_id) REFERENCES staff (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
