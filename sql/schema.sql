@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS registrations (
     status_changed_by INT UNSIGNED,
     confirm_doctor_id INT UNSIGNED,
     cancelled_by_reason ENUM('user', 'counter', 'suspended', 'no_show'),
+    cancel_reason VARCHAR(200),
     cancelled_doctor_id INT UNSIGNED,
     cancelled_department_id INT UNSIGNED,
     cancelled_visit_date DATE,

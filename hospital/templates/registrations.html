@@ -2,7 +2,10 @@
 {% set page_title = "我的挂号" if patient_view else "挂号管理" %}
 {% block title %}{{ page_title }} · 医院挂号系统{% endblock %}
 {% block content %}
-<div class="page-heading"><h1>{{ page_title }}</h1>{% if patient_view %}<p>如需退号，请联系挂号窗口。</p>{% endif %}</div>
+<div class="page-heading">
+    <h1>{{ page_title }}</h1>
+    {% if patient_view %}<p>开诊前 2 小时可在本页自助退号；当日号需到挂号窗口办理。</p>{% endif %}
+</div>
 {% for message in get_flashed_messages() %}<p class="notice notice-success" role="status">{{ message }}</p>{% endfor %}
 <section class="panel booking-panel">
     <form class="filter-form" method="get">
@@ -26,15 +29,34 @@
                     <td>{{ r.department_name }} / {{ r.doctor_name }}</td>
                     <td>{{ r.visit_date }} {{ time_slot_labels[r.time_slot] }}</td>
                     <td>{{ '¥%.2f'|format(r.actual_fee) if r.actual_fee is not none else '历史费用未知' }}</td>
-                    <td>{{ statuses[r.status] }}</td>
-                    <td>{% if patient_view and r.status == 'completed' and r.has_record %}
-                        <a href="{{ url_for('portal.record', registration_id=r.id) }}">查看病历</a>
-                    {% elif not patient_view and r.status == 'booked' and not r.has_record %}
-                        <form method="post" action="{{ url_for('registrations.cancel', registration_id=r.id) }}">
-                            <input type="hidden" name="csrf_token" value="{{ form_csrf_token() }}">
-                            <button class="button button-secondary" type="submit">退号</button>
-                        </form>
-                    {% endif %}</td>
+                    <td>
+                        {{ statuses[r.status] }}
+                        {% if r.status == 'cancelled' and r.cancelled_by_reason == 'suspended' %}
+                            <span class="muted">（停诊取消）</span>
+                        {% endif %}
+                        {% if r.queue_no %}<span class="muted">候诊 {{ r.queue_no }} 号</span>{% endif %}
+                    </td>
+                    <td>
+                    {% if patient_view %}
+                        {% if r.status == 'completed' and r.has_record %}
+                            <a href="{{ url_for('portal.record', registration_id=r.id) }}">查看病历</a>
+                        {% elif r.status == 'booked' and not r.has_record %}
+                            <form method="post" action="{{ url_for('portal.cancel', registration_id=r.id) }}">
+                                <input type="hidden" name="csrf_token" value="{{ form_csrf_token() }}">
+                                <button class="button button-secondary" type="submit">退号</button>
+                            </form>
+                        {% endif %}
+                    {% else %}
+                        {% if r.status == 'booked' and not r.has_record %}
+                            <form method="post" action="{{ url_for('registrations.cancel', registration_id=r.id) }}">
+                                <input type="hidden" name="csrf_token" value="{{ form_csrf_token() }}">
+                                <input class="text-field" type="text" name="reason" maxlength="200"
+                                       placeholder="退号原因（必填）" required>
+                                <button class="button button-secondary" type="submit">退号</button>
+                            </form>
+                        {% endif %}
+                    {% endif %}
+                    </td>
                 </tr>
             {% else %}
                 <tr><td colspan="7">没有符合条件的挂号。</td></tr>

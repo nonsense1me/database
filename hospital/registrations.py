@@ -31,13 +31,20 @@ def directory():
 def cancel(registration_id):
     require_csrf("退号表单已失效，请刷新页面后重试。")
     try:
-        db.cancel_registration(registration_id, actor_id=g.account["id"], reason="counter")
+        db.cancel_registration(
+            registration_id,
+            actor_id=g.account["id"],
+            reason=request.form.get("reason", ""),
+            channel="counter",
+        )
     except db.RegistrationNotFound:
         return render_template("error.html", message="挂号单不存在。"), 404
     except db.RegistrationClosed:
         return render_template("error.html", message="该挂号已退号、已就诊或已有病历。"), 409
     except db.SlotLimitExceeded:
         return render_template("error.html", message="余号已达上限，请联系排班管理员。"), 409
+    except db.InvalidTransition as error:
+        return render_template("error.html", message=error.message), 409
 
     flash(f"挂号单 {registration_id} 已退号，已释放 1 个号源。")
     return redirect(url_for("registrations.directory"), code=303)

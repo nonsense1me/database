@@ -18,6 +18,7 @@ BOOK_AHEAD_DAYS = 14                 # 只开放未来 14 天内的排班
 BOOK_CLOSE_MINUTES_BEFORE_START = 120  # 开诊前 120 分钟停挂
 REFUND_COOLDOWN_DAYS = 7             # 退号冷却统计窗口
 REFUND_LIMIT_IN_COOLDOWN = 3         # 窗口内主动退号达到 3 次，暂停线上预约
+REFUND_DEADLINE_HOURS = 2            # 线上退号截止：开诊前 2 小时
 TIME_SLOT_START = {"AM": time(8, 0), "PM": time(13, 0), "FULL": time(8, 0)}
 TIME_SLOT_END = {"AM": time(12, 0), "PM": time(17, 0), "FULL": time(17, 0)}
 CHECKIN_OPEN_MINUTES = 120        # 开诊前 120 分钟开始签到
@@ -441,6 +442,7 @@ def enforce_booking_limits(cursor, patient_id, schedule, now):
         SELECT COUNT(*) AS refunds
         FROM registrations
         WHERE patient_id = %s AND status = 'cancelled'
+          AND COALESCE(cancelled_by_reason, 'user') <> 'suspended'
           AND registered_at >= %s
         """,
         (patient_id, now - timedelta(days=REFUND_COOLDOWN_DAYS)),
@@ -707,24 +709,54 @@ def freeze_status(patient_id, now=None):
     return {"frozen": now < until, "no_shows": count, "frozen_until": until if now < until else None}
 
 
-def cancel_registration(registration_id, actor_id=None, reason=None):
-    registration = fetch_one("SELECT schedule_id FROM registrations WHERE id = %s", (registration_id,))
+def cancel_registration(registration_id, actor_id=None, reason=None, *,
+                        channel="counter", patient_id=None, now=None):
+    """退号。
+
+    channel="counter"：窗口代退，必须填写原因，可退当日号；
+    channel="online"：患者自助退号，只允许开诊前 2 小时之前、且非当日号。
+    """
+    now = now or datetime.now()
+    registration = fetch_one(
+        "SELECT schedule_id, patient_id FROM registrations WHERE id = %s", (registration_id,)
+    )
     if registration is None:
         raise RegistrationNotFound
+    if patient_id is not None and registration["patient_id"] != patient_id:
+        raise InvalidTransition("NOT_OWNER", "只能为自己的挂号办理退号。")
     schedule_id = registration["schedule_id"]
     with transaction() as cursor:
         schedule = lock_schedule(cursor, schedule_id)
+        if schedule is None:
+            raise RegistrationNotFound
+        if channel == "counter":
+            reason = (reason or "").strip()
+            if not reason:
+                raise InvalidTransition("REASON_REQUIRED", "窗口代退必须填写退号原因。")
+            reason = reason[:200]
+        else:
+            reason = "user"
+            deadline = schedule_start(schedule) - timedelta(hours=REFUND_DEADLINE_HOURS)
+            if now >= deadline:
+                raise InvalidTransition(
+                    "REFUND_DEADLINE_PASSED",
+                    f"线上退号需在开诊前 {REFUND_DEADLINE_HOURS} 小时办理，已超过截止时间。",
+                )
+            if schedule["visit_date"] <= now.date():
+                raise InvalidTransition(
+                    "SAME_DAY_ONLINE", "当日号不支持线上退号，请到挂号窗口办理。"
+                )
         cursor.execute(
             """
             UPDATE registrations AS r SET r.status = 'cancelled',
-                r.cancelled_by_reason = COALESCE(%s, 'user'),
+                r.cancelled_by_reason = %s, r.cancel_reason = %s,
                 r.status_changed_at = NOW(), r.status_changed_by = %s,
                 r.cancelled_doctor_id = %s, r.cancelled_department_id = %s,
                 r.cancelled_visit_date = %s, r.cancelled_time_slot = %s
             WHERE r.id = %s AND r.status = 'booked'
               AND NOT EXISTS (SELECT 1 FROM medical_records AS m WHERE m.registration_id = r.id)
             """,
-            (reason, actor_id, schedule["doctor_id"], schedule["department_id"],
+            (channel, reason, actor_id, schedule["doctor_id"], schedule["department_id"],
              schedule["visit_date"], schedule["time_slot"], registration_id),
         )
         if cursor.rowcount != 1:
@@ -741,6 +773,7 @@ REGISTRATION_COLUMNS = f"""
     COALESCE(r.cancelled_time_slot, s.time_slot) AS time_slot,
     doc.id AS doctor_id, st.name AS doctor_name, st.title,
     dept.id AS department_id, dept.name AS department_name,
+    r.cancelled_by_reason, r.queue_no, r.checkin_code,
     EXISTS (SELECT 1 FROM medical_records AS m WHERE m.registration_id = r.id) AS has_record
 """
 

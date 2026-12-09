@@ -144,6 +144,8 @@ def upgrade_schema(cursor):
                 ADD status ENUM('open', 'suspended', 'closed') NOT NULL DEFAULT 'open',
                 ADD suspend_reason VARCHAR(200)
         """)
+    if ("registrations", "cancel_reason") not in columns:
+        cursor.execute("ALTER TABLE registrations ADD cancel_reason VARCHAR(200)")
     if ("registrations", "checkin_code") not in columns:
         cursor.execute("""
             ALTER TABLE registrations

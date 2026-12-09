@@ -38,39 +38,13 @@ def find_slot(cursor, comparison, minimum):
 
 
 def ensure_free_patients(cursor, schedule_id, count):
-    """返回 count 个在该排班当天/科室没有有效预约的患者，不够就新建。"""
-    cursor.execute(
-        "SELECT visit_date, department_id FROM schedules WHERE id = %s", (schedule_id,)
-    )
-    slot = cursor.fetchone()
-    cursor.execute(
-        """
-        SELECT p.id FROM patients AS p
-        WHERE NOT EXISTS (
-            SELECT 1 FROM registrations AS r
-            JOIN schedules AS s ON s.id = r.schedule_id
-            WHERE r.patient_id = p.id AND r.status NOT IN ('cancelled', 'no_show')
-              AND s.visit_date = %s AND s.department_id = %s
-        )
-        AND NOT EXISTS (
-            SELECT 1 FROM registrations AS r2
-            WHERE r2.schedule_id = %s AND r2.effective_patient_id = p.id
-        )
-        AND (
-            SELECT COUNT(*) FROM registrations AS r3
-            WHERE r3.patient_id = p.id AND r3.status = 'cancelled'
-              AND r3.registered_at >= NOW() - INTERVAL 7 DAY
-        ) < 3
-        ORDER BY p.id LIMIT %s
-        """,
-        (slot["visit_date"], slot["department_id"], schedule_id, count),
-    )
-    ids = [row["id"] for row in cursor.fetchall()]
-    while len(ids) < count:
-        identity = "DEMO" + uuid.uuid4().hex[:14].upper()
+    """每次运行都新建患者，保证冒烟不受历史挂号与限号影响。"""
+    ids = []
+    for index in range(count):
+        identity = "DEMOSMK" + uuid.uuid4().hex[:9].upper()
         cursor.execute(
             "INSERT INTO patients (name, identity_number) VALUES (%s, %s)",
-            ("冒烟患者", identity),
+            ("冒烟患者%d" % (index + 1), identity),
         )
         ids.append(cursor.lastrowid)
     return ids
@@ -120,7 +94,7 @@ def main():
         def cancel(session):
             csrf = session.csrf_token("/registrations")
             barrier.wait(timeout=15)
-            return session.post(cancel_path, {"csrf_token": csrf})[0]
+            return session.post(cancel_path, {"csrf_token": csrf, "reason": "冒烟测试退号"})[0]
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             assert sorted(pool.map(cancel, (registrar, other))) == [303, 409]
@@ -136,7 +110,10 @@ def main():
         })
         assert status == 409 and "已约满" in body
         assert remaining(cursor, last["id"]) == 0
-        status, _ = registrar.post(f"/registrations/{registration_id}/cancel", {"csrf_token": token})
+        status, _ = registrar.post(
+            f"/registrations/{registration_id}/cancel",
+            {"csrf_token": token, "reason": "冒烟测试退号"},
+        )
         assert status == 303 and remaining(cursor, last["id"]) == 1
         print("Oversell rejection passed")
 
