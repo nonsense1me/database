@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}医生管理 · 医院挂号系统{% endblock %}
+{% block content %}
+<div class="page-heading heading-with-action">
+    <div>
+        <h1>医生管理</h1>
+        <p>维护医生的姓名、职称和所属科室。每位医生必须属于一个已有的科室。</p>
+    </div>
+    <a class="button button-primary button-inline"
+       href="{{ url_for('catalog.new_doctor', department=department_id) }}">新增医生</a>
+</div>
+
+{% for message in get_flashed_messages() %}
+    <p class="notice notice-success" role="status">{{ message }}</p>
+{% endfor %}
+
+<section class="panel" aria-labelledby="doctor-list-heading">
+    <div class="panel-header">
+        <h2 id="doctor-list-heading">医生列表</h2>
+        <form class="filters" method="get" action="{{ url_for('catalog.list_doctors') }}">
+            <label for="department">科室
+                <select id="department" name="department">
+                    <option value="">全部科室</option>
+                    {% for department in departments %}
+                        <option value="{{ department.id }}" {% if department.id == department_id %}selected{% endif %}>{{ department.name }}</option>
+                    {% endfor %}
+                </select>
+            </label>
+            <label for="q">医生姓名
+                <input id="q" name="q" type="text" maxlength="60" placeholder="输入姓名的一部分即可" value="{{ keyword }}">
+            </label>
+            <button class="button button-secondary" type="submit">查询</button>
+        </form>
+    </div>
+
+    {% if doctors %}
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th scope="col">编号</th>
+                        <th scope="col">姓名</th>
+                        <th scope="col">职称</th>
+                        <th scope="col">所属科室</th>
+                        <th scope="col">排班</th>
+                        <th scope="col"><span class="visually-hidden">操作</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for doctor in doctors %}
+                        <tr>
+                            <td class="cell-id">{{ doctor.id }}</td>
+                            <td>{{ doctor.name }}</td>
+                            <td>{{ doctor.title }}</td>
+                            <td>{{ doctor.department_name }}</td>
+                            <td>
+                                {% if doctor.schedule_count %}
+                                    {{ doctor.schedule_count }} 条排班
+                                {% else %}
+                                    <span class="muted-text">暂无排班</span>
+                                {% endif %}
+                            </td>
+                            <td class="cell-action">
+                                <a class="button button-secondary button-small"
+                                   aria-label="编辑{{ doctor.name }}"
+                                   href="{{ url_for('catalog.edit_doctor', doctor_id=doctor.id) }}">编辑</a>
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <p class="table-note">“排班”包含已经过去的排班。有排班的医生暂不允许更换科室。</p>
+    {% elif keyword or department_id %}
+        <p class="empty">当前条件下没有医生。</p>
+    {% else %}
+        <p class="empty">还没有医生，请先新增医生。</p>
+    {% endif %}
+</section>
+{% endblock %}

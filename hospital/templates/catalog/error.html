@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}无法继续 · 医院挂号系统{% endblock %}
+{% block content %}
+<section class="panel form-panel">
+    <h1>无法继续</h1>
+    <p class="muted">{{ message }}</p>
+    <div class="actions">
+        <a class="button button-secondary" href="{{ url_for('catalog.list_departments') }}">返回科室管理</a>
+        <a class="button button-secondary" href="{{ url_for('catalog.list_doctors') }}">返回医生管理</a>
+    </div>
+</section>
+{% endblock %}

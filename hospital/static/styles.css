@@ -171,6 +171,24 @@ textarea { min-height: 96px; resize: vertical; line-height: 1.5; }
 @media (max-width: 860px) {
     .record-layout { grid-template-columns: 1fr; }
 }
+
+/* ---------- 科室与医生模块（小孙）----------
+   .site-nav、.data-table、.field、.actions 等与病历、排班页面共用的规则保留上面一份。
+   这里只补本模块页面用到、上面没有的类。 */
+
+.heading-with-action { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 16px; }
+.button-inline { width: auto; margin-top: 0; }
+.filters-single { grid-template-columns: minmax(0, 1fr) auto; }
+.muted-text { color: var(--muted); }
+input[aria-invalid="true"] { border-color: #b3261e; }
+select:disabled { color: var(--muted); background-color: #f2f6f7; cursor: not-allowed; }
+.form-panel { max-width: 560px; padding: 22px; }
+.form-panel .field:first-of-type { margin-top: 0; }
+
+@media (max-width: 420px) {
+    .form-panel { padding: 16px; }
+    .filters-single { grid-template-columns: 1fr; }
+}
 @media (max-width: 760px) {
     .masthead-inner { flex-wrap: wrap; gap: 8px; padding-block: 10px; }
     .site-nav { margin-left: 0; width: 100%; }

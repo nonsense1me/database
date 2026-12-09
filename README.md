@@ -1,6 +1,6 @@
 # 医院挂号系统
 
-数据库课程项目，使用 Flask、MySQL 和 InnoDB。系统支持维护排班和余号，新增、查询和编辑模拟患者，删除尚无挂号记录的患者，以及按排班挂号、按挂号单录入和查询病历。每条挂号最多关联一份病历。患者管理页和病历详情均对证件号脱敏。
+数据库课程项目，使用 Flask、MySQL 和 InnoDB。系统支持维护科室和医生、维护排班和余号，新增、查询和编辑模拟患者，删除尚无挂号记录的患者，以及按排班挂号、按挂号单录入和查询病历。每条挂号最多关联一份病历。患者管理页和病历详情均对证件号脱敏。
 
 ## 本地启动
 
@@ -63,6 +63,23 @@ Windows 上也可以用 VS Code 打开仓库根目录。启动本机 MySQL，按
 - 提交挂号时，应用在同一个事务中执行条件更新和挂号插入。更新只匹配日期有效且余号大于 0 的排班，由 InnoDB 串行处理同一排班上的并发写入。插入失败时回滚扣减。
 - 演示抢最后一号时，可选择余号为 1 的排班，用两个浏览器会话分别选不同患者并提交。最终只会新增一条挂号记录，余号为 0。
 
+## 科室与医生维护
+
+顶栏的「科室管理」和「医生管理」可以新增、查询、编辑科室和医生。科室名称不能重复，医生必须属于已有科室。已经有排班的医生，包括历史排班，暂不能更换科室，姓名和职称可以修改。不提供删除。规则、交接内容和测试记录见[科室与医生模块说明](docs/department-doctor-module.md)。
+
+演示数据增加了科室「儿科」「皮肤科」，以及没有排班的医生「孟夏」。请不要给孟夏添加排班，否则不能再用她演示换科室。
+
+这组测试使用 `unittest`，数据库由 `MYSQL_TEST_DATABASE` 指定，名称必须以 `_test` 结尾。请与下面 pytest 的 `TEST_MYSQL_DATABASE` 分成两个库：pytest 会清空自己的测试库。
+
+```powershell
+$env:MYSQL_TEST_DATABASE = 'hospital_dept_doctor_test'
+$env:MYSQL_DATABASE = $env:MYSQL_TEST_DATABASE
+.\.venv\Scripts\python.exe -m flask --app hospital init-db --seed
+.\.venv\Scripts\python.exe -m unittest tests.test_department_doctor -v
+```
+
+应用账号在这个库上需要 `CREATE, REFERENCES, SELECT, INSERT, UPDATE`。没有设置 `MYSQL_TEST_DATABASE` 时整组跳过；设置了但连不上或缺少表时会报错。
+
 ## 排班维护
 
 从顶栏进入「排班管理」。可按医生和出诊日期查询排班，包括历史排班。新增时选择医生、出诊日期和初始余号。在列表点「编辑」可修改医生和日期。挂号通过排班编号关联，已有挂号会显示修改后的医生和日期。
@@ -100,13 +117,13 @@ $env:MYSQL_HOST = "127.0.0.1"
 $env:MYSQL_PORT = "3306"
 $env:MYSQL_USER = "hospital_app"
 $env:MYSQL_PASSWORD = "你的密码"
-# 可选，默认 hospital_registration_test
+# 可选，默认 hospital_registration_test。不要和 MYSQL_TEST_DATABASE 使用同一个库。
 $env:TEST_MYSQL_DATABASE = "hospital_registration_test"
 
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
-测试账号在测试库上需要比应用本身多一条 `DELETE` 权限（用例会清空测试库再插入固定数据）：
+pytest 会清空 `TEST_MYSQL_DATABASE` 再写入固定数据，因此它必须和科室、医生 unittest 的库分开。测试账号在这个库上需要比应用本身多一条 `DELETE` 权限：
 
 ```sql
 CREATE DATABASE IF NOT EXISTS hospital_registration_test CHARACTER SET utf8mb4;
