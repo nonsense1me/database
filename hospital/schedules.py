@@ -1,6 +1,6 @@
 from datetime import date
 
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+from flask import Blueprint, flash, g, redirect, render_template, request, url_for
 from mysql.connector import IntegrityError, errorcode
 
 from . import db
@@ -153,3 +153,23 @@ def adjust_slots(schedule_id):
     if schedule is None:
         return render_directory(error=SCHEDULE_NOT_FOUND), 404
     return render_edit(schedule, error=error), status
+
+
+@bp.post(SCHEDULE_PATH + "/suspend")
+@roles_required("admin")
+def suspend(schedule_id):
+    require_csrf("停诊表单已失效，请刷新页面后重试。")
+    reason = request.form.get("reason", "").strip() or "停诊"
+    if len(reason) > 200:
+        reason = reason[:200]
+    try:
+        cancelled = db.suspend_schedule(schedule_id, g.account["id"], reason)
+    except db.ScheduleUnavailable:
+        return render_directory(error=SCHEDULE_NOT_FOUND), 404
+    except db.ScheduleHasConsultation:
+        return render_edit(
+            db.get_schedule(schedule_id),
+            error="该时段有接诊中的记录，请先处理后再整场停诊。",
+        ), 409
+    flash(f"排班 {schedule_id} 已停诊，取消 {cancelled} 个预约（按规则不返号）。")
+    return redirect(url_for("schedules.edit", schedule_id=schedule_id), code=303)

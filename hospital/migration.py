@@ -137,3 +137,37 @@ def upgrade_schema(cursor):
             ALTER TABLE patients
             ADD verification_status ENUM('verified', 'online_unverified') NOT NULL DEFAULT 'verified'
         """)
+
+    if ("schedules", "status") not in columns:
+        cursor.execute("""
+            ALTER TABLE schedules
+                ADD status ENUM('open', 'suspended', 'closed') NOT NULL DEFAULT 'open',
+                ADD suspend_reason VARCHAR(200)
+        """)
+    if ("registrations", "checkin_code") not in columns:
+        cursor.execute("""
+            ALTER TABLE registrations
+                MODIFY status ENUM('booked', 'checked_in', 'completed', 'cancelled', 'no_show', 'missed')
+                    NOT NULL DEFAULT 'booked',
+                ADD checkin_code CHAR(12) CHARACTER SET ascii,
+                ADD checked_in_at DATETIME,
+                ADD queue_no INT UNSIGNED,
+                ADD missed_at DATETIME,
+                ADD no_show_at DATETIME,
+                ADD status_changed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                ADD status_changed_by INT UNSIGNED,
+                ADD confirm_doctor_id INT UNSIGNED,
+                ADD cancelled_by_reason ENUM('user', 'counter', 'suspended', 'no_show'),
+                ADD CONSTRAINT uq_registrations_checkin_code UNIQUE (checkin_code),
+                ADD CONSTRAINT uq_registrations_queue UNIQUE (schedule_id, queue_no),
+                ADD CONSTRAINT fk_registrations_confirm_doctor FOREIGN KEY (confirm_doctor_id) REFERENCES doctors (id)
+        """)
+        cursor.execute('ALTER TABLE registrations DROP INDEX uq_registrations_effective')
+        cursor.execute('ALTER TABLE registrations DROP COLUMN effective_patient_id')
+        cursor.execute("""
+            ALTER TABLE registrations
+                ADD effective_patient_id INT UNSIGNED GENERATED ALWAYS AS (
+                    CASE WHEN status NOT IN ('cancelled', 'no_show') THEN patient_id END
+                ) VIRTUAL,
+                ADD CONSTRAINT uq_registrations_effective UNIQUE (schedule_id, effective_patient_id)
+        """)

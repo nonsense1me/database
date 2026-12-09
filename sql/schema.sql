@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS schedules (
     visit_date DATE NOT NULL,
     time_slot ENUM('AM', 'PM', 'FULL') NOT NULL DEFAULT 'FULL',
     remaining_slots INT NOT NULL,
+    status ENUM('open', 'suspended', 'closed') NOT NULL DEFAULT 'open',
+    suspend_reason VARCHAR(200),
     doctor_id INT UNSIGNED NOT NULL,
     department_id INT UNSIGNED NOT NULL,
     CONSTRAINT uq_schedules_doctor_date_slot UNIQUE (doctor_id, visit_date, time_slot),
@@ -55,8 +57,18 @@ CREATE TABLE IF NOT EXISTS patients (
 CREATE TABLE IF NOT EXISTS registrations (
     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     registered_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    status ENUM('booked', 'completed', 'cancelled') NOT NULL DEFAULT 'booked',
+    status ENUM('booked', 'checked_in', 'completed', 'cancelled', 'no_show', 'missed')
+        NOT NULL DEFAULT 'booked',
     actual_fee DECIMAL(8,2),
+    checkin_code CHAR(12) CHARACTER SET ascii,
+    checked_in_at DATETIME,
+    queue_no INT UNSIGNED,
+    missed_at DATETIME,
+    no_show_at DATETIME,
+    status_changed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    status_changed_by INT UNSIGNED,
+    confirm_doctor_id INT UNSIGNED,
+    cancelled_by_reason ENUM('user', 'counter', 'suspended', 'no_show'),
     cancelled_doctor_id INT UNSIGNED,
     cancelled_department_id INT UNSIGNED,
     cancelled_visit_date DATE,
@@ -64,9 +76,12 @@ CREATE TABLE IF NOT EXISTS registrations (
     patient_id INT UNSIGNED NOT NULL,
     schedule_id INT UNSIGNED NOT NULL,
     effective_patient_id INT UNSIGNED GENERATED ALWAYS AS (
-        CASE WHEN status <> 'cancelled' THEN patient_id END
+        CASE WHEN status NOT IN ('cancelled', 'no_show') THEN patient_id END
     ) VIRTUAL,
     CONSTRAINT uq_registrations_effective UNIQUE (schedule_id, effective_patient_id),
+    CONSTRAINT uq_registrations_checkin_code UNIQUE (checkin_code),
+    CONSTRAINT uq_registrations_queue UNIQUE (schedule_id, queue_no),
+    CONSTRAINT fk_registrations_confirm_doctor FOREIGN KEY (confirm_doctor_id) REFERENCES doctors (id),
     CONSTRAINT ck_registrations_fee CHECK (actual_fee >= 0),
     CONSTRAINT fk_registrations_patient FOREIGN KEY (patient_id) REFERENCES patients (id),
     CONSTRAINT fk_registrations_schedule FOREIGN KEY (schedule_id) REFERENCES schedules (id),

@@ -25,6 +25,7 @@ def create_app():
     )
     app.teardown_appcontext(db.close_db)
     app.cli.add_command(db.init_db_command)
+    app.cli.add_command(db.settle_no_show_command)
     app.cli.add_command(auth.create_account)
     app.register_blueprint(auth.bp)
     app.register_blueprint(portal.bp)

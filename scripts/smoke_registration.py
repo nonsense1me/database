@@ -4,6 +4,7 @@ Run against a seeded test database and a running app. Use the registrar
 credentials in SMOKE_REGISTRAR_USERNAME and SMOKE_REGISTRAR_PASSWORD.
 """
 import os
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
@@ -33,27 +34,46 @@ def find_slot(cursor, comparison, minimum):
     )
     slot = cursor.fetchone()
     assert slot, f"No schedule with remaining slots {comparison} {minimum} and two free patients"
-    cursor.execute("""
-        SELECT p.id FROM patients AS p WHERE NOT EXISTS (
-            SELECT 1 FROM registrations AS r WHERE r.schedule_id = %s AND r.effective_patient_id = p.id
+    return slot, ensure_free_patients(cursor, slot["id"], 2)
+
+
+def ensure_free_patients(cursor, schedule_id, count):
+    """返回 count 个在该排班当天/科室没有有效预约的患者，不够就新建。"""
+    cursor.execute(
+        "SELECT visit_date, department_id FROM schedules WHERE id = %s", (schedule_id,)
+    )
+    slot = cursor.fetchone()
+    cursor.execute(
+        """
+        SELECT p.id FROM patients AS p
+        WHERE NOT EXISTS (
+            SELECT 1 FROM registrations AS r
+            JOIN schedules AS s ON s.id = r.schedule_id
+            WHERE r.patient_id = p.id AND r.status NOT IN ('cancelled', 'no_show')
+              AND s.visit_date = %s AND s.department_id = %s
         )
         AND NOT EXISTS (
-            SELECT 1 FROM registrations AS r_lim
-            JOIN schedules AS s_lim ON s_lim.id = r_lim.schedule_id
-            WHERE r_lim.patient_id = p.id
-              AND r_lim.status NOT IN ('cancelled', 'no_show')
-              AND (s_lim.visit_date, s_lim.department_id) = (
-                  SELECT visit_date, department_id FROM schedules WHERE id = %s
-              )
+            SELECT 1 FROM registrations AS r2
+            WHERE r2.schedule_id = %s AND r2.effective_patient_id = p.id
         )
         AND (
-            SELECT COUNT(*) FROM registrations AS r_ref
-            WHERE r_ref.patient_id = p.id AND r_ref.status = 'cancelled'
-              AND r_ref.registered_at >= NOW() - INTERVAL 7 DAY
+            SELECT COUNT(*) FROM registrations AS r3
+            WHERE r3.patient_id = p.id AND r3.status = 'cancelled'
+              AND r3.registered_at >= NOW() - INTERVAL 7 DAY
         ) < 3
-        ORDER BY p.id LIMIT 2
-    """, (slot["id"], slot["id"]))
-    return slot, [p["id"] for p in cursor.fetchall()]
+        ORDER BY p.id LIMIT %s
+        """,
+        (slot["visit_date"], slot["department_id"], schedule_id, count),
+    )
+    ids = [row["id"] for row in cursor.fetchall()]
+    while len(ids) < count:
+        identity = "DEMO" + uuid.uuid4().hex[:14].upper()
+        cursor.execute(
+            "INSERT INTO patients (name, identity_number) VALUES (%s, %s)",
+            ("冒烟患者", identity),
+        )
+        ids.append(cursor.lastrowid)
+    return ids
 
 
 def remaining(cursor, schedule_id):
