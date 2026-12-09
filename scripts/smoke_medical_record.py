@@ -41,37 +41,14 @@ def one(conn, sql, args=()):
 
 
 def ensure_free_patients(conn, schedule_id, count):
-    """返回 count 个在该排班当天/科室没有有效预约的患者，不够就新建。"""
-    slot = one(conn, "SELECT visit_date, department_id FROM schedules WHERE id = %s", (schedule_id,))
+    """每次运行都新建患者，保证冒烟不受历史挂号与限号影响。"""
+    ids = []
     with conn.cursor(dictionary=True) as cursor:
-        cursor.execute(
-            """
-            SELECT p.id FROM patients AS p
-            WHERE NOT EXISTS (
-                SELECT 1 FROM registrations AS r
-                JOIN schedules AS s ON s.id = r.schedule_id
-                WHERE r.patient_id = p.id AND r.status NOT IN ('cancelled', 'no_show')
-                  AND s.visit_date = %s AND s.department_id = %s
-            )
-            AND NOT EXISTS (
-                SELECT 1 FROM registrations AS r2
-                WHERE r2.schedule_id = %s AND r2.effective_patient_id = p.id
-            )
-            AND (
-                SELECT COUNT(*) FROM registrations AS r3
-                WHERE r3.patient_id = p.id AND r3.status = 'cancelled'
-                  AND r3.registered_at >= NOW() - INTERVAL 7 DAY
-            ) < 3
-            ORDER BY p.id LIMIT %s
-            """,
-            (slot["visit_date"], slot["department_id"], schedule_id, count),
-        )
-        ids = [row["id"] for row in cursor.fetchall()]
-        while len(ids) < count:
-            identity = "DEMO" + uuid.uuid4().hex[:14].upper()
+        for index in range(count):
+            identity = "DEMOSMK" + uuid.uuid4().hex[:9].upper()
             cursor.execute(
                 "INSERT INTO patients (name, identity_number) VALUES (%s, %s)",
-                ("冒烟患者", identity),
+                ("冒烟患者%d" % (index + 1), identity),
             )
             ids.append(cursor.lastrowid)
     return ids
