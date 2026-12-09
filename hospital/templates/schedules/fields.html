@@ -1,5 +1,8 @@
 <label for="doctor_id">出诊医生
-    <select id="doctor_id" name="doctor_id" required>
+    {% if lock_doctor %}
+        <input type="hidden" name="doctor_id" value="{{ draft.doctor_id or '' }}">
+    {% endif %}
+    <select id="doctor_id" name="doctor_id" required{% if lock_doctor %} disabled{% endif %}>
         <option value="">请选择医生</option>
         {% for doctor in doctors %}
             <option value="{{ doctor.id }}" {% if doctor.id == draft.doctor_id %}selected{% endif %}>

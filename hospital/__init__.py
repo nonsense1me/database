@@ -76,7 +76,7 @@ def render_booking_page(values, *, error=None):
     departments = db.fetch_all("SELECT id, name FROM departments ORDER BY id")
     doctors = db.fetch_all(
         """
-        SELECT id, name FROM doctors
+        SELECT id, name, title FROM doctors
         WHERE %s IS NULL OR department_id = %s
         ORDER BY name, id
         """,

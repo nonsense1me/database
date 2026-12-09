@@ -152,9 +152,17 @@ def create_schedule(doctor_id, visit_date, remaining_slots):
 
 def update_schedule(schedule_id, doctor_id, visit_date):
     with get_db().cursor() as cursor:
+        # 已有挂号的排班不允许更换医生：挂号记录在查询时按 schedule → doctor 实时关联，
+        # 改医生会让历史挂号显示成新医生和新科室，破坏历史归属。日期与余号仍可维护。
         cursor.execute(
-            "UPDATE schedules SET doctor_id = %s, visit_date = %s WHERE id = %s",
-            (doctor_id, visit_date, schedule_id),
+            """
+            UPDATE schedules AS s
+            SET s.doctor_id = %s, s.visit_date = %s
+            WHERE s.id = %s
+              AND (s.doctor_id = %s
+                   OR NOT EXISTS (SELECT 1 FROM registrations AS r WHERE r.schedule_id = s.id))
+            """,
+            (doctor_id, visit_date, schedule_id, doctor_id),
         )
         return cursor.rowcount
 

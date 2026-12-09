@@ -29,7 +29,7 @@
                     <select id="doctor" name="doctor">
                         <option value="">全部医生</option>
                         {% for doctor in doctors %}
-                            <option value="{{ doctor.id }}" {% if doctor.id == doctor_id %}selected{% endif %}>{{ doctor.name }}</option>
+                            <option value="{{ doctor.id }}" {% if doctor.id == doctor_id %}selected{% endif %}>{{ doctor.name }}（{{ doctor.title }}，编号 {{ doctor.id }}）</option>
                         {% endfor %}
                     </select>
                 </label>

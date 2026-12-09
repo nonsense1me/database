@@ -119,8 +119,16 @@ def edit(schedule_id):
     except IntegrityError as error:
         message, status = constraint_error(error)
         return render_edit(schedule, draft=draft, error=message), status
-    if not updated and db.get_schedule(schedule_id) is None:
-        return render_directory(error=SCHEDULE_NOT_FOUND), 404
+    if not updated:
+        current = db.get_schedule(schedule_id)
+        if current is None:
+            return render_directory(error=SCHEDULE_NOT_FOUND), 404
+        if current["doctor_id"] != draft["doctor_id"]:
+            return render_edit(
+                current,
+                draft=draft,
+                error="该排班已有挂号记录，不能更换医生。如需调整，请新建排班或先处理相关挂号。",
+            ), 409
 
     flash("排班信息已保存。")
     return redirect(url_for("schedules.edit", schedule_id=schedule_id), code=303)
