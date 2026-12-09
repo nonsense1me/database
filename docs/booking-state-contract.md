@@ -252,3 +252,36 @@ ALTER TABLE patients
 - [ ] `missed` 是独立状态还是 `checked_in` 的子标记？（本文按独立状态写）
 - [ ] 复签是否沿用原 `queue_no` 还是发新号？（本文按新队尾号，需何欣忆确认）
 - [ ] 停诊时已 `checked_in` 但未接诊的记录，是随停诊取消还是保留候诊？
+---
+
+## 10. 实现状态（2026-12-09 更新）
+
+本契约的 Z1–Z5 已落地在 `zhang` 分支，实现与验证记录如下：
+
+| 任务 | 状态 | 位置 |
+|---|---|---|
+| Z1 契约 | ✅ 本文 | `docs/booking-state-contract.md` |
+| Z2 放号窗口与限号 | ✅ 已实现 | `hospital/db.py`：`booking_window_error` / `enforce_booking_limits` |
+| Z3 退号重挂与停诊 | ✅ 已实现 | `db.cancel_registration` / `db.suspend_schedule`，路由 `POST /schedules/<id>/suspend` |
+| Z4 签到、排号、过号复签 | ✅ 已实现 | `db.check_in` / `db.mark_missed` / `db.recheck`，路由 `POST /registrations/<id>/check-in|missed|recheck` |
+| Z5 未到诊结算与冻结 | ✅ 已实现 | `db.settle_no_show` / `db.freeze_status`，CLI `flask --app hospital settle-no-show` |
+| Z6 自动化证据 | ✅ 已产出 | `scripts/evidence_booking_concurrency.py` → `docs/tests/evidence/2026-12-09/booking-concurrency.json` |
+
+**A3/A4/A6/A8 实测结果（2026-12-09）**：
+
+`
+A3 并发抢最后一个号: 通过（1 成功 / 1 ScheduleUnavailable，余号 0，有效挂号 1）
+A4 并发退号只返还一次号源: 通过（1 成功 / 1 RegistrationClosed，余号 4→5）
+A6 并发签到只发一个候诊号: 通过（两者拿到同一 queue_no）
+A8 未到诊结算幂等: 通过（第二次结算 0 条）
+`
+
+**本文第 9 节的四个待确认项，当前按以下口径实现**（组里如另有决定再改）：
+
+- 核销码：**全库唯一**（`uq_registrations_checkin_code`）
+- `missed`：**独立状态**，不复位号源
+- 复签：**领取新的队尾号**（保留原预约记录）
+- 停诊时若存在 `checked_in`：**阻止整场停诊**，由医生处理后再停
+
+**尚未完成**：`pytest` 全量回归在本机因依赖下载受限未能执行，新增用例在
+`tests/test_booking_state.py`，需在能联网的环境跑一次 `pytest -q`。
