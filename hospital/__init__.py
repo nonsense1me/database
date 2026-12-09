@@ -74,9 +74,9 @@ def create_app():
             return render_booking_page(form, error="请选择患者和排班。"), 400
 
         try:
-            registration_id = db.create_registration(patient_id, schedule_id)
-        except db.UnverifiedPatientLimit:
-            return render_booking_page(form, error="待核验患者最多保留一笔未就诊预约，请到挂号窗口核验。"), 409
+            registration_id = db.create_registration(patient_id, schedule_id, online=patient_view)
+        except db.UnverifiedPatientLimit as error:
+            return render_booking_page(form, error=error.message), 409
         except db.ScheduleUnavailable:
             return render_booking_page(form, error="该排班已约满、已过期或不存在，请重新选择。"), 409
         except db.BookingWindowClosed as error:

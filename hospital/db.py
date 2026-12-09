@@ -104,8 +104,11 @@ class RegistrationNotFound(Exception):
     """The registration id does not exist."""
 
 
-class UnverifiedPatientLimit(Exception):
-    """A patient awaiting verification already has a booked appointment."""
+class UnverifiedPatientLimit(BookingLimitExceeded):
+    """A patient awaiting verification already has an active appointment."""
+
+    def __init__(self):
+        super().__init__("LIMIT_UNVERIFIED", "待核验患者最多保留一笔未就诊预约，请到挂号窗口核验。")
 
 
 class DuplicateMedicalRecord(Exception):
@@ -374,7 +377,7 @@ def booking_window_error(now, schedule):
     return None
 
 
-def enforce_booking_limits(cursor, patient_id, schedule, now):
+def enforce_booking_limits(cursor, patient_id, schedule, now, *, verification_status, online):
     """患者维度的限号规则（契约文档 §4.2）。命中时抛出 BookingLimitExceeded。"""
     cursor.execute(
         """
@@ -403,47 +406,42 @@ def enforce_booking_limits(cursor, patient_id, schedule, now):
             "LIMIT_SLOT", "同一患者同一就诊日的同一时段最多预约 2 个号。"
         )
 
-    cursor.execute("SELECT verification_status FROM patients WHERE id = %s", (patient_id,))
-    verification = (cursor.fetchone() or {}).get("verification_status")
-    if verification == "online_unverified":
+    if verification_status == "online_unverified":
         cursor.execute(
             """
-            SELECT COUNT(*) AS active
+            SELECT id
             FROM registrations
-            WHERE patient_id = %s AND status NOT IN ('cancelled', 'no_show')
+            WHERE patient_id = %s AND status IN ('booked', 'checked_in', 'missed')
+            LIMIT 1
             """,
             (patient_id,),
         )
-        if (cursor.fetchone() or {}).get("active"):
-            raise BookingLimitExceeded(
-                "LIMIT_UNVERIFIED",
-                "未完成实名的账号同时只能有 1 个有效预约，请先到医院窗口核验身份。",
-            )
+        if cursor.fetchone():
+            raise UnverifiedPatientLimit
 
-    cursor.execute(
-        """
-        SELECT COUNT(*) AS no_shows
-        FROM registrations
-        WHERE patient_id = %s AND status = 'no_show'
-          AND COALESCE(no_show_at, registered_at) >= %s
-        """,
-        (patient_id, now - timedelta(days=NO_SHOW_WINDOW_DAYS)),
-    )
-    no_shows = (cursor.fetchone() or {}).get("no_shows") or 0
-    if no_shows >= NO_SHOW_LIMIT:
+    if not online:
+        return
+
+    freeze = freeze_status(patient_id, now)
+    if freeze["frozen"]:
         raise BookingLimitExceeded(
             "FROZEN_NO_SHOW",
-            f"{NO_SHOW_WINDOW_DAYS} 天内爽约 {no_shows} 次，线上预约已冻结，请到医院窗口办理。",
+            f"{NO_SHOW_WINDOW_DAYS} 天内爽约 {freeze['no_shows']} 次，线上预约已冻结，请到医院窗口办理。",
         )
 
+    # A legacy cancellation has no recorded reason or cancellation time.
+    cutoff = now - timedelta(days=REFUND_COOLDOWN_DAYS)
     cursor.execute(
         """
         SELECT COUNT(*) AS refunds
         FROM registrations
         WHERE patient_id = %s AND status = 'cancelled'
-          AND registered_at >= %s
+          AND (
+              (cancelled_by_reason IN ('user', 'counter') AND status_changed_at >= %s)
+              OR (cancelled_by_reason IS NULL AND registered_at >= %s)
+          )
         """,
-        (patient_id, now - timedelta(days=REFUND_COOLDOWN_DAYS)),
+        (patient_id, cutoff, cutoff),
     )
     refunds = (cursor.fetchone() or {}).get("refunds") or 0
     if refunds >= REFUND_LIMIT_IN_COOLDOWN:
@@ -453,7 +451,7 @@ def enforce_booking_limits(cursor, patient_id, schedule, now):
         )
 
 
-def create_registration(patient_id, schedule_id):
+def create_registration(patient_id, schedule_id, *, online=True):
     now = datetime.now()
     with transaction() as cursor:
         schedule = lock_schedule(cursor, schedule_id)
@@ -462,19 +460,15 @@ def create_registration(patient_id, schedule_id):
         window_error = booking_window_error(now, schedule)
         if window_error:
             raise BookingWindowClosed(window_error)
-        enforce_booking_limits(cursor, patient_id, schedule, now)
         doctor = eligible_doctor(cursor, schedule["doctor_id"], schedule["department_id"])
-        # Different schedules do not share a row lock. This patient lock serializes
-        # the verification check and limit across any schedules they try to book.
+        # Serialize bookings for the patient before the transaction's first
+        # consistent read, so the limits see the preceding booking's commit.
         cursor.execute("SELECT verification_status FROM patients WHERE id = %s FOR UPDATE", (patient_id,))
         patient = cursor.fetchone()
-        if patient and patient["verification_status"] == "online_unverified":
-            cursor.execute(
-                "SELECT id FROM registrations WHERE patient_id = %s AND status = 'booked' LIMIT 1 FOR SHARE",
-                (patient_id,),
-            )
-            if cursor.fetchone():
-                raise UnverifiedPatientLimit
+        enforce_booking_limits(
+            cursor, patient_id, schedule, now,
+            verification_status=patient["verification_status"] if patient else None, online=online,
+        )
         cursor.execute(
             """
             UPDATE schedules SET remaining_slots = remaining_slots - 1

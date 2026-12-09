@@ -115,10 +115,10 @@ def test_settle_no_show_is_idempotent_and_skips_consultation(app, seed):
 
 def test_same_day_same_department_limit(app, seed):
     with app.app_context():
-        db.create_registration(1, 1)
+        db.create_registration(1, 2)
         with pytest.raises(db.BookingLimitExceeded) as error:
-            db.create_registration(1, 3)  # 同一天（相对日期相同）同科室
-    assert error.value.code in {"LIMIT_DAY_DEPT", "LIMIT_SLOT"}
+            db.create_registration(1, 3)
+    assert error.value.code == "LIMIT_DAY_DEPT"
 
 
 def test_unverified_patient_limited_to_one_active_booking(app, seed):

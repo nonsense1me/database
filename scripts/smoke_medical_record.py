@@ -57,11 +57,6 @@ def ensure_free_patients(conn, schedule_id, count):
                 SELECT 1 FROM registrations AS r2
                 WHERE r2.schedule_id = %s AND r2.effective_patient_id = p.id
             )
-            AND (
-                SELECT COUNT(*) FROM registrations AS r3
-                WHERE r3.patient_id = p.id AND r3.status = 'cancelled'
-                  AND r3.registered_at >= NOW() - INTERVAL 7 DAY
-            ) < 3
             ORDER BY p.id LIMIT %s
             """,
             (slot["visit_date"], slot["department_id"], schedule_id, count),

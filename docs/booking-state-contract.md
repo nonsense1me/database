@@ -100,7 +100,7 @@
 ```
 
 - **禁止反向**：先锁挂号再锁排班会造成与签到、退号路径交叉死锁。
-- 跨排班的校验（同日同科第 2 号）只读，不加锁，靠 §4.2 的限号 SQL 在同一事务内复查。
+- 预约在锁定当前排班、核对医生后锁定患者行，再读取 §4.2 的限号统计。同一患者的跨排班请求按此锁排队；统计其他排班时使用一致性读。
 
 ### 4.2 限号规则（Z2）
 
@@ -108,8 +108,8 @@
 |---|---|---|
 | 同日同科 | 同一患者、同一 `visit_date`、同一 `department_id`，有效状态（非 `cancelled`/`no_show`）最多 1 条 | `429 LIMIT_DAY_DEPT` |
 | 同时段 | 同一患者、同一 `visit_date`、同一 `time_slot`，最多 2 条 | `429 LIMIT_SLOT` |
-| 未核验 | `patients.verification = 'online_unverified'` 时最多 1 条有效预约 | `429 LIMIT_UNVERIFIED` |
-| 退号冷却 | 同一患者 7 日内**主动退号**（`cancelled` 且非停诊）≥ 3 次，暂停线上预约 | `429 LIMIT_REFUND_COOLDOWN` |
+| 未核验 | `patients.verification_status = 'online_unverified'` 时最多保留一笔已预约、已签到或过号待复签的预约 | `409 LIMIT_UNVERIFIED` |
+| 退号冷却 | 同一患者 7 日内因本人或窗口代办主动退号 ≥ 3 次，暂停线上预约，窗口仍可受理。优先按退号时的 `status_changed_at` 统计，缺少退号时间的旧数据沿用 `registered_at`。 | `429 LIMIT_REFUND_COOLDOWN` |
 | 爽约冻结 | 90 日内 `no_show` ≥ 2 次，冻结线上预约 7 天（窗口仍可受理） | `429 FROZEN_NO_SHOW` |
 
 限号在**扣号之前**校验，且与扣号同事务；命中任一规则时不扣号、不产生挂号记录。
