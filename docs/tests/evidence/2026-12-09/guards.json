@@ -1,0 +1,44 @@
+{
+  "generated_at": "2026-12-09T17:03:30",
+  "cases": {
+    "a5_schedule_locked": {
+      "ok": false,
+      "code": "ScheduleLocked",
+      "expected": {
+        "ok": false,
+        "code": "ScheduleLocked"
+      },
+      "passed": true
+    },
+    "a5_suspend_no_refund": {
+      "passed": true,
+      "cancelled": 2,
+      "slots_before": 4,
+      "slots_after": 4
+    },
+    "a9_cancel_other_patient": {
+      "ok": false,
+      "code": "NOT_OWNER",
+      "expected": {
+        "ok": false,
+        "code": "NOT_OWNER"
+      },
+      "passed": true
+    },
+    "a9_doctor_other_schedule": {
+      "ok": false,
+      "code": "NOT_OWNER",
+      "expected": {
+        "ok": false,
+        "code": "NOT_OWNER"
+      },
+      "passed": true
+    },
+    "a5_suspended_not_bookable": {
+      "ok": false,
+      "code": "SCHEDULE_SUSPENDED",
+      "passed": true
+    }
+  },
+  "passed": true
+}

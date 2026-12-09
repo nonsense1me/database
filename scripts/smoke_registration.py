@@ -21,7 +21,8 @@ def find_slot(cursor, comparison, minimum):
         JOIN doctors AS d ON d.id = s.doctor_id
         JOIN staff AS st ON st.id = d.staff_id
         JOIN departments AS dept ON dept.id = s.department_id
-        WHERE TIMESTAMP(s.visit_date, CASE s.time_slot WHEN 'PM' THEN '13:00:00' ELSE '08:00:00' END) > NOW() + INTERVAL 120 MINUTE AND s.remaining_slots {comparison} %s
+        WHERE s.status = 'open'
+          AND TIMESTAMP(s.visit_date, CASE s.time_slot WHEN 'PM' THEN '13:00:00' ELSE '08:00:00' END) > NOW() + INTERVAL 120 MINUTE AND s.remaining_slots {comparison} %s
           AND d.can_schedule AND st.status = 'active' AND st.staff_category = 'doctor'
           AND st.employment_type NOT IN ('resident', 'intern')
           AND dept.status = 'active' AND st.department_id = s.department_id

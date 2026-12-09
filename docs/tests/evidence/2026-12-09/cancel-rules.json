@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-09T16:57:59",
+  "generated_at": "2026-12-09T17:03:29",
   "cases": {
     "counter_without_reason": {
       "ok": false,
@@ -55,7 +55,7 @@
     },
     "suspended_not_counted": {
       "ok": true,
-      "result": 116,
+      "result": 180,
       "expected": {
         "ok": true
       },
@@ -63,7 +63,7 @@
     },
     "rebook_after_cancel": {
       "ok": true,
-      "result": 118,
+      "result": 182,
       "expected": {
         "ok": true
       },

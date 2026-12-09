@@ -1,5 +1,5 @@
 """六态状态机、停诊、签到与未到诊结算的回归用例（Z3–Z5）。"""
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
 import pytest
 
@@ -137,3 +137,71 @@ def test_booking_window_rejects_far_future_schedule(app, seed):
         schedule_id = db.create_schedule(1, far, 3, "AM")
         with pytest.raises(db.BookingWindowClosed):
             db.create_registration(1, schedule_id)
+def test_counter_cancel_requires_reason(app, seed):
+    registration_id = seed_booking(app, seed, patient_id=1, schedule_id=1)
+    with app.app_context():
+        with pytest.raises(db.InvalidTransition) as error:
+            db.cancel_registration(registration_id, channel="counter")
+    assert error.value.code == "REASON_REQUIRED"
+    assert scalar(seed, "SELECT status FROM registrations WHERE id = %s", (registration_id,)) == "booked"
+
+
+def test_counter_cancel_with_reason_returns_slot(app, seed):
+    registration_id = seed_booking(app, seed, patient_id=1, schedule_id=1)
+    before = scalar(seed, "SELECT remaining_slots FROM schedules WHERE id = 1")
+    with app.app_context():
+        db.cancel_registration(registration_id, channel="counter", reason="患者临时有事")
+    assert scalar(seed, "SELECT remaining_slots FROM schedules WHERE id = 1") == before + 1
+    assert row(seed, "SELECT status, cancelled_by_reason, cancel_reason FROM registrations WHERE id = %s",
+               (registration_id,)) == {
+        "status": "cancelled", "cancelled_by_reason": "counter", "cancel_reason": "患者临时有事",
+    }
+
+
+def test_online_cancel_blocked_for_same_day(app, seed):
+    with app.app_context():
+        schedule_id = db.create_schedule(1, date.today(), 3, "PM")
+        registration_id = book(seed, patient_id=2, schedule_id=schedule_id)
+        with pytest.raises(db.InvalidTransition) as error:
+            db.cancel_registration(
+                registration_id, channel="online", patient_id=2,
+                now=datetime.combine(date.today(), time(9, 0)),
+            )
+    assert error.value.code == "SAME_DAY_ONLINE"
+
+
+def test_online_cancel_blocked_inside_deadline(app, seed):
+    visit = schedule_visit(seed, 1)
+    registration_id = seed_booking(app, seed, patient_id=3, schedule_id=1)
+    with app.app_context():
+        with pytest.raises(db.InvalidTransition) as error:
+            db.cancel_registration(
+                registration_id, channel="online", patient_id=3,
+                now=datetime.combine(visit, time(7, 30)),
+            )
+    assert error.value.code == "REFUND_DEADLINE_PASSED"
+
+
+def test_cancel_rejects_other_patients_registration(app, seed):
+    registration_id = seed_booking(app, seed, patient_id=1, schedule_id=1)
+    with app.app_context():
+        with pytest.raises(db.InvalidTransition) as error:
+            db.cancel_registration(registration_id, channel="online", patient_id=2)
+    assert error.value.code == "NOT_OWNER"
+
+
+def test_suspended_schedule_cannot_be_booked(app, seed):
+    with app.app_context():
+        db.suspend_schedule(1, reason="停诊测试")
+        with pytest.raises(db.InvalidTransition) as error:
+            db.create_registration(1, 1)
+    assert error.value.code == "SCHEDULE_SUSPENDED"
+
+
+def test_missed_rejects_other_doctors_schedule(app, seed):
+    registration_id = seed_booking(app, seed, patient_id=1, schedule_id=1)
+    with app.app_context():
+        db.check_in(registration_id, now=datetime.combine(schedule_visit(seed, 1), time(7, 30)))
+        with pytest.raises(db.InvalidTransition) as error:
+            db.mark_missed(registration_id, doctor_id=2)
+    assert error.value.code == "NOT_OWNER"

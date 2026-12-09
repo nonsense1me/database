@@ -214,7 +214,7 @@ def list_schedules(department_id, doctor_id, *, visit_date=None, include_past=Fa
         JOIN doctors AS d ON d.id = s.doctor_id
         JOIN staff AS st ON st.id = d.staff_id
         JOIN departments AS dept ON dept.id = s.department_id
-        WHERE (%s OR (s.visit_date >= CURRENT_DATE AND {ACTIVE_DOCTOR} AND dept.status = 'active' AND dept.id = st.department_id))
+        WHERE (%s OR (s.visit_date >= CURRENT_DATE AND s.status = 'open' AND {ACTIVE_DOCTOR} AND dept.status = 'active' AND dept.id = st.department_id))
           AND (%s IS NULL OR dept.id = %s)
           AND (%s IS NULL OR d.id = %s)
           AND (%s IS NULL OR s.visit_date = %s)
@@ -461,6 +461,8 @@ def create_registration(patient_id, schedule_id):
         schedule = lock_schedule(cursor, schedule_id)
         if schedule is None:
             raise ScheduleUnavailable
+        if schedule.get("status", "open") != "open":
+            raise InvalidTransition("SCHEDULE_SUSPENDED", "该排班已停诊，请选择其他排班。")
         window_error = booking_window_error(now, schedule)
         if window_error:
             raise BookingWindowClosed(window_error)

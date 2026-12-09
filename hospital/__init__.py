@@ -83,6 +83,8 @@ def create_app():
             return render_booking_page(form, error=str(error)), 409
         except db.BookingLimitExceeded as error:
             return render_booking_page(form, error=error.message), 429
+        except db.InvalidTransition as error:
+            return render_booking_page(form, error=error.message), 409
         except mysql.connector.IntegrityError as error:
             if error.errno == errorcode.ER_DUP_ENTRY:
                 return render_booking_page(form, error="该患者已经预约过这个排班。"), 409

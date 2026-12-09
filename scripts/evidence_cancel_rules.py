@@ -60,8 +60,17 @@ def free_schedule(doctor_id, slot, slots):
                 "SELECT 1 FROM registrations WHERE schedule_id=%s AND status IN ('checked_in','missed') LIMIT 1",
                 (row["id"],),
             )
-            if busy or row["status"] != "open":
+            if busy:
                 continue
+            if row["status"] != "open":
+                # 证据脚本自己造的停诊排班可以重新开放，保证脚本可重复执行
+                connection = db.get_db()
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "UPDATE schedules SET status='open', suspend_reason=NULL WHERE id=%s",
+                        (row["id"],),
+                    )
+                    connection.commit()
             connection = db.get_db()
             with connection.cursor() as cursor:
                 cursor.execute("UPDATE schedules SET remaining_slots=%s WHERE id=%s", (slots, row["id"]))

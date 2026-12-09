@@ -285,3 +285,33 @@ A8 未到诊结算幂等: 通过（第二次结算 0 条）
 
 **尚未完成**：`pytest` 全量回归在本机因依赖下载受限未能执行，新增用例在
 `tests/test_booking_state.py`，需在能联网的环境跑一次 `pytest -q`。
+---
+
+## 11. 退号细则与守卫证据（2026-12-09 补充）
+
+### 11.1 退号两条通道
+
+| 通道 | 适用 | 约束 | 失败码 |
+|---|---|---|---|
+| 窗口代退 `channel="counter"` | 挂号员 | **必须填写原因**（≤200 字，存 `cancel_reason`）；可退当日号；`cancelled_by_reason='counter'` | `REASON_REQUIRED` |
+| 患者自助 `channel="online"` | 患者本人 | 开诊前 **2 小时**之前、且**非当日号**；`cancelled_by_reason='user'` | `REFUND_DEADLINE_PASSED` / `SAME_DAY_ONLINE` / `NOT_OWNER` |
+
+- 只有 `booked` 且无病历的挂号可退；`checked_in / completed / no_show / missed` 一律拒绝（`RegistrationClosed`）。
+- **停诊取消不计入 7 日退号冷却**（`cancelled_by_reason='suspended'` 被统计排除）。
+- 退号写快照（医生/科室/日期/时段），并靠 `effective_patient_id` 生成列允许同一患者**重新预约同一排班**。
+
+### 11.2 停诊与排班守卫
+
+- `schedules.status != 'open'` 时：挂号页不展示，且下单会被 `SCHEDULE_SUSPENDED` 拦截。
+- 已有有效挂号的排班：`update_schedule` 抛 `ScheduleLocked`（医生、日期、时段均不可改）。
+- 停诊：`suspended` 状态 + 取消 `booked`/`checked_in`、**不返号**；有接诊中记录时整场拒绝。
+
+### 11.3 证据文件
+
+| 文件 | 覆盖 |
+|---|---|
+| `docs/tests/evidence/2026-12-09/booking-concurrency.json` | A3 抢最后一号、A4 并发退号、A6 并发签到、A8 结算幂等 |
+| `docs/tests/evidence/2026-12-09/cancel-rules.json` | 窗口必填原因、当日号、线上截止、停诊不计次、退号后重挂 |
+| `docs/tests/evidence/2026-12-09/guards.json` | A5 排班硬锁/停诊不返号、A9 患者跨人退号与医生跨排班操作 |
+
+三套脚本均可重复执行（每次新建患者、自动复用或恢复测试排班），连续运行结果一致。
