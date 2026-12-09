@@ -1,7 +1,8 @@
 {% extends "base.html" %}
-{% block title %}挂号管理 · 医院挂号系统{% endblock %}
+{% set page_title = "我的挂号" if patient_view else "挂号管理" %}
+{% block title %}{{ page_title }} · 医院挂号系统{% endblock %}
 {% block content %}
-<div class="page-heading"><h1>挂号管理</h1></div>
+<div class="page-heading"><h1>{{ page_title }}</h1>{% if patient_view %}<p>如需退号，请联系挂号窗口。</p>{% endif %}</div>
 {% for message in get_flashed_messages() %}<p class="notice notice-success" role="status">{{ message }}</p>{% endfor %}
 <section class="panel booking-panel">
     <form class="filter-form" method="get">
@@ -26,7 +27,9 @@
                     <td>{{ r.visit_date }} {{ time_slot_labels[r.time_slot] }}</td>
                     <td>{{ '¥%.2f'|format(r.actual_fee) if r.actual_fee is not none else '历史费用未知' }}</td>
                     <td>{{ statuses[r.status] }}</td>
-                    <td>{% if r.status == 'booked' and not r.has_record %}
+                    <td>{% if patient_view and r.status == 'completed' and r.has_record %}
+                        <a href="{{ url_for('portal.record', registration_id=r.id) }}">查看病历</a>
+                    {% elif not patient_view and r.status == 'booked' and not r.has_record %}
                         <form method="post" action="{{ url_for('registrations.cancel', registration_id=r.id) }}">
                             <input type="hidden" name="csrf_token" value="{{ form_csrf_token() }}">
                             <button class="button button-secondary" type="submit">退号</button>

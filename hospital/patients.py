@@ -1,10 +1,11 @@
 import re
 
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+import mysql.connector
+from flask import Blueprint, current_app, flash, redirect, render_template, request, url_for
 from mysql.connector import IntegrityError, errorcode
 
 from . import db
-from .auth import roles_required
+from .auth import credentials_error, insert_account, roles_required
 from .forms import booking_context, csrf_token, require_csrf
 
 
@@ -16,6 +17,10 @@ EXPIRED_FORM = "患者表单已失效，请刷新页面后重试。"
 PATIENT_NOT_FOUND = "患者档案不存在或已删除。"
 IDENTITY_IN_USE = "该证件号已登记，请先查询已有档案。"
 PATIENT_HAS_REGISTRATIONS = "该患者已有挂号记录，无法删除。"
+PATIENT_HAS_ACCOUNT = "该患者已开通账号，无法删除档案。"
+MISSING_DELETE_GRANT = (
+    "数据库账号缺少删除患者的权限。请联系管理员重新运行数据库初始化授权任务。"
+)
 
 
 def patient_form_values(*, identity_required):
@@ -128,6 +133,42 @@ def edit(patient_id):
     return redirect(url_for("patients.directory", q=name), code=303)
 
 
+@patients_blueprint.route(PATIENT_PATH + "/account", methods=["GET", "POST"])
+def create_account(patient_id):
+    if request.method == "POST":
+        require_csrf(EXPIRED_FORM)
+    patient = db.get_patient(patient_id)
+    if patient is None:
+        return render_directory(error=PATIENT_NOT_FOUND), 404
+    if patient["has_account"]:
+        return render_account(patient, error="该患者已有登录账号。"), 409
+    if request.method != "POST":
+        return render_account(patient)
+
+    username = request.form.get("username", "").strip()
+    password = request.form.get("password", "")
+    error = credentials_error(username, password)
+    if error is None and password != request.form.get("password_confirmation"):
+        error = "两次输入的密码不一致。"
+    if error:
+        return render_account(patient, username=username, error=error), 400
+    try:
+        insert_account(username, password, "patient", patient_id=patient_id)
+    except IntegrityError as error:
+        if error.errno == errorcode.ER_DUP_ENTRY:
+            return render_account(patient, username=username, error="用户名已存在或该患者已有账号。"), 409
+        if error.errno in (errorcode.ER_NO_REFERENCED_ROW, errorcode.ER_NO_REFERENCED_ROW_2):
+            return render_directory(error=PATIENT_NOT_FOUND), 404
+        raise
+
+    flash(f"已为患者 {patient['name']} 开通登录账号。")
+    return redirect(url_for("patients.directory", q=patient["name"]), code=303)
+
+
+def render_account(patient, *, username="", error=None):
+    return render_template("patient_account.html", patient=patient, username=username, error=error)
+
+
 @patients_blueprint.post(PATIENT_PATH + "/delete")
 def delete(patient_id):
     require_csrf(EXPIRED_FORM)
@@ -136,7 +177,14 @@ def delete(patient_id):
     except IntegrityError as error:
         if error.errno not in (errorcode.ER_ROW_IS_REFERENCED, errorcode.ER_ROW_IS_REFERENCED_2):
             raise
-        return render_directory(error=PATIENT_HAS_REGISTRATIONS), 409
+        patient = db.get_patient(patient_id)
+        message = PATIENT_HAS_ACCOUNT if patient and patient["has_account"] else PATIENT_HAS_REGISTRATIONS
+        return render_directory(error=message), 409
+    except mysql.connector.Error as error:
+        if error.errno == errorcode.ER_TABLEACCESS_DENIED_ERROR:
+            current_app.logger.error("patients 表缺少 DELETE 授权", exc_info=error)
+            return render_directory(error=MISSING_DELETE_GRANT), 503
+        raise
     if not removed:
         return render_directory(error=PATIENT_NOT_FOUND), 404
 

@@ -80,7 +80,7 @@ def main():
 
     # The booking form, and therefore its CSRF token, only renders once a
     # schedule with free slots is selected.
-    token = registrar.csrf_token("/?schedule={}".format(slot["id"]))
+    token = registrar.csrf_token("/booking?schedule={}".format(slot["id"]))
     status, _ = registrar.post(
         "/registrations",
         {"csrf_token": token, "patient_id": patient["id"], "schedule": slot["id"]},

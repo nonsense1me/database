@@ -4,7 +4,7 @@ from helpers import book, csrf_token, record_url, scalar, use_account
 
 def book_through_ui(client, seed, schedule_id=1, patient_id=1):
     """Book a schedule through the real form and return the new registration id."""
-    client.get("/")
+    client.get("/booking")
     response = client.post(
         "/registrations",
         data={
@@ -68,18 +68,18 @@ def test_record_does_not_change_remaining_slots(client, seed):
 
 def test_booking_page_regression(client, seed):
     """TC-SYS-03: the existing booking page still loads and filters."""
-    page = client.get("/")
+    page = client.get("/booking")
     assert page.status_code == 200
     assert "出诊排班" in page.text
 
-    filtered = client.get("/", query_string={"department": 2})
+    filtered = client.get("/booking", query_string={"department": 2})
     assert filtered.status_code == 200
     assert "林川" in filtered.text
     assert "许安" not in filtered.text
 
 
 def test_navigation_reflects_logged_in_role(client, doctor_client):
-    booking = client.get("/")
+    booking = client.get("/booking")
     assert 'href="/registrations"' in booking.text
     assert 'href="/records"' not in booking.text
     assert client.get("/records").status_code == 403

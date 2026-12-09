@@ -9,13 +9,16 @@
 <body>
     <header class="masthead">
         <div class="shell masthead-inner">
-            <a href="{{ url_for('index') }}" class="brand">
+            <a href="{{ url_for('landing') }}" class="brand">
                 <span class="brand-mark" aria-hidden="true">+</span>
                 <span>医院挂号系统</span>
             </a>
             {% if g.account %}
             <nav class="site-nav" aria-label="主导航">
-                {% if g.account.role == 'admin' %}
+                {% if g.account.role == 'patient' %}
+                <a href="{{ url_for('patient_booking') }}" {% if request.endpoint == 'patient_booking' %}aria-current="page"{% endif %}>自助挂号</a>
+                <a href="{{ url_for('portal.registrations') }}" {% if request.blueprint == 'portal' %}aria-current="page"{% endif %}>我的挂号</a>
+                {% elif g.account.role == 'admin' %}
                 <a href="{{ url_for('catalog.list_departments') }}">科室管理</a>
                 <a href="{{ url_for('catalog.list_doctors') }}">医生管理</a>
                 <a href="{{ url_for('staff.directory') }}" {% if request.blueprint == 'staff' %}aria-current="page"{% endif %}>职工管理</a>
@@ -27,9 +30,10 @@
                 {% else %}
                 <a href="{{ url_for('records.list_records') }}" {% if request.blueprint == 'records' %}aria-current="page"{% endif %}>病历管理</a>
                 {% endif %}
+                <span class="session-label">{{ role_labels[g.account.role] }} · {{ g.account.name }}</span>
                 <form method="post" action="{{ url_for('auth.logout') }}">
                     <input type="hidden" name="csrf_token" value="{{ form_csrf_token() }}">
-                    <button class="button button-secondary" type="submit">退出 · {{ g.account.name }}</button>
+                    <button class="button button-secondary" type="submit">退出并更换身份</button>
                 </form>
             </nav>
             {% endif %}

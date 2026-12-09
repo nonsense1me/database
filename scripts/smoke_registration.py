@@ -47,7 +47,7 @@ def remaining(cursor, schedule_id):
 
 
 def book(session, cursor, slot, patient):
-    token = session.csrf_token(f"/?schedule={slot['id']}")
+    token = session.csrf_token(f"/booking?schedule={slot['id']}")
     status, _ = session.post("/registrations", {"csrf_token": token, "schedule": slot["id"], "patient_id": patient})
     assert status == 303, f"Booking returned HTTP {status}"
     cursor.execute(

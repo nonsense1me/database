@@ -607,14 +607,14 @@ class BookingPageTests(ModuleTestCase):
 
     def test_booking_page_lists_maintained_departments(self):
         self.use_account("registrar")
-        response, text = self.page("/")
+        response, text = self.page("/booking")
         self.assertEqual(response.status_code, 200)
         self.assertIn(DEPT_A, text)
         self.assertIn("预约挂号", text)
 
     def test_booking_page_filters_doctors_by_department(self):
         self.use_account("registrar")
-        response, text = self.page("/?department={}".format(fixtures["dept_a"]))
+        response, text = self.page("/booking?department={}".format(fixtures["dept_a"]))
         self.assertEqual(response.status_code, 200)
         self.assertIn(DOCTOR_FREE, text)
         self.assertNotIn(DOCTOR_OTHER, text)
@@ -622,7 +622,7 @@ class BookingPageTests(ModuleTestCase):
     def test_booking_page_accepts_doctor_filter(self):
         self.use_account("registrar")
         response, text = self.page(
-            "/?department={}&doctor={}".format(fixtures["dept_a"], fixtures["doctor_busy"])
+            "/booking?department={}&doctor={}".format(fixtures["dept_a"], fixtures["doctor_busy"])
         )
         self.assertEqual(response.status_code, 200)
         self.assertIn("当前条件下没有出诊排班", text)

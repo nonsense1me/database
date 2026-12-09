@@ -1,4 +1,4 @@
-"""Upgrade the original six-table database in place during administrator setup."""
+"""Upgrade existing project databases in place during administrator setup."""
 
 from pathlib import Path
 
@@ -112,6 +112,18 @@ def upgrade_schema(cursor):
     cursor.execute("SHOW INDEX FROM registrations WHERE Key_name = 'uq_registrations_patient_schedule'")
     if cursor.fetchall():
         cursor.execute("ALTER TABLE registrations DROP INDEX uq_registrations_patient_schedule")
+    if ("sys_accounts", "patient_id") not in columns:
+        cursor.execute("""
+            ALTER TABLE sys_accounts
+                MODIFY staff_id INT UNSIGNED,
+                ADD patient_id INT UNSIGNED UNIQUE,
+                MODIFY role ENUM('admin', 'registrar', 'doctor', 'patient') NOT NULL,
+                ADD CONSTRAINT fk_accounts_patient FOREIGN KEY (patient_id) REFERENCES patients (id),
+                ADD CONSTRAINT ck_accounts_owner CHECK (
+                    (role = 'patient' AND patient_id IS NOT NULL AND staff_id IS NULL)
+                    OR (role <> 'patient' AND staff_id IS NOT NULL AND patient_id IS NULL)
+                )
+        """)
     if ("medical_records", "doctor_id") not in columns:
         cursor.execute("""
             ALTER TABLE medical_records

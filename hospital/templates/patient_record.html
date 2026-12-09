@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}查看本人病历 · 医院挂号系统{% endblock %}
+{% block content %}
+<div class="page-heading page-heading-with-action">
+    <h1>本人病历</h1>
+    <a class="button button-secondary" href="{{ url_for('portal.registrations') }}">返回我的挂号</a>
+</div>
+<section class="panel">
+    <div class="panel-header">
+        <h2>挂号单 {{ registration.id }}</h2>
+        <dl class="booking-summary">
+            <div><dt>科室</dt><dd>{{ registration.department_name }}</dd></div>
+            <div><dt>出诊时间</dt><dd>{{ registration.visit_date }} {{ time_slot_labels[registration.time_slot] }}</dd></div>
+            <div><dt>接诊医生</dt><dd>{{ record.attending_doctor or '历史接诊医生未知' }}</dd></div>
+        </dl>
+    </div>
+    <div class="record-body">
+        <h3>诊断结果</h3>
+        <p class="record-text">{{ record.diagnosis }}</p>
+        <h3>处方</h3>
+        <p class="record-text">{{ record.prescription }}</p>
+    </div>
+</section>
+{% endblock %}

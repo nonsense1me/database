@@ -6,7 +6,8 @@
 erDiagram
     departments ||--o{ staff : 包含
     staff ||--o| doctors : 扩展
-    staff ||--o| sys_accounts : 关联
+    staff o|--o| sys_accounts : 职工账号
+    patients o|--o| sys_accounts : 患者账号
     departments ||--o{ schedules : 安排
     doctors ||--o{ schedules : 出诊
     schedules ||--o{ registrations : 接收
@@ -18,6 +19,10 @@ erDiagram
 八张表均使用 InnoDB，主键为 `id INT UNSIGNED AUTO_INCREMENT`。职工是超类，医生扩展通过唯一的 `staff_id` 与职工一对零或一关联。姓名、职称、当前科室和在职状态来自职工表。排班另存执行科室，人员调科后既有挂号仍归原执行科室。
 
 独立出诊要求医生属于医类岗位、在职、有排班资格，用工类型为在编或合同制，且排班执行科室启用。停用科室或医生后，对应排班退出预约候选。调科后预约只接受与医生当前科室一致的排班，既有有效挂号仍可按原排班接诊。
+
+## 身份与数据归属
+
+每个账号绑定一名职工或一名患者。数据库通过唯一键和检查约束限制绑定方式。账号的实际角色决定工作台，选择其他身份的登录入口不会改变权限。患者预约从绑定关系取得患者编号，挂号和病历查询按该编号限定范围。患者只可读取本人已完成病历。
 
 ## 事务与并发
 

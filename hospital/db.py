@@ -103,7 +103,8 @@ def get_patient(patient_id):
         f"""
         SELECT p.id, p.name, {MASKED_PATIENT_IDENTITY},
                EXISTS (SELECT 1 FROM registrations AS r WHERE r.patient_id = p.id)
-                   AS has_registrations
+                   AS has_registrations,
+               EXISTS (SELECT 1 FROM sys_accounts AS a WHERE a.patient_id = p.id) AS has_account
         FROM patients AS p
         WHERE p.id = %s
         """,
@@ -162,7 +163,7 @@ def list_schedules(department_id, doctor_id, *, visit_date=None, include_past=Fa
 def list_schedule_doctors(department_id=None, *, include_inactive=False):
     return fetch_all(
         f"""
-        SELECT d.id, st.name, dept.name AS department_name
+        SELECT d.id, st.name, st.title, dept.name AS department_name
         FROM doctors AS d
         JOIN staff AS st ON st.id = d.staff_id
         JOIN departments AS dept ON dept.id = st.department_id
@@ -231,6 +232,8 @@ def update_schedule(schedule_id, doctor_id, visit_date, time_slot="FULL"):
         schedule = lock_schedule(cursor, schedule_id)
         if schedule is None:
             return False
+        if (doctor_id, visit_date, time_slot) == (schedule["doctor_id"], schedule["visit_date"], schedule["time_slot"]):
+            return True
         # Booking and cancellation lock the same schedule first. The locking
         # read sees any registration committed while this request was waiting.
         cursor.execute(
@@ -239,15 +242,14 @@ def update_schedule(schedule_id, doctor_id, visit_date, time_slot="FULL"):
         )
         if cursor.fetchone():
             raise ScheduleLocked
-        if (doctor_id, visit_date, time_slot) != (schedule["doctor_id"], schedule["visit_date"], schedule["time_slot"]):
-            doctor = eligible_doctor(cursor, doctor_id)
-            cursor.execute(
-                """
-                UPDATE schedules SET doctor_id = %s, visit_date = %s, time_slot = %s, department_id = %s
-                WHERE id = %s
-                """,
-                (doctor_id, visit_date, time_slot, doctor["department_id"], schedule_id),
-            )
+        doctor = eligible_doctor(cursor, doctor_id)
+        cursor.execute(
+            """
+            UPDATE schedules SET doctor_id = %s, visit_date = %s, time_slot = %s, department_id = %s
+            WHERE id = %s
+            """,
+            (doctor_id, visit_date, time_slot, doctor["department_id"], schedule_id),
+        )
         return True
 
 
@@ -339,19 +341,19 @@ REGISTRATION_JOINS = """
 """
 
 
-def get_registration(registration_id, *, doctor_id=None):
+def get_registration(registration_id, *, doctor_id=None, patient_id=None):
     return fetch_one(
         "SELECT" + REGISTRATION_COLUMNS + REGISTRATION_JOINS
-        + " WHERE r.id = %s AND (%s IS NULL OR doc.id = %s)",
-        (registration_id, doctor_id, doctor_id),
+        + " WHERE r.id = %s AND (%s IS NULL OR doc.id = %s) AND (%s IS NULL OR r.patient_id = %s)",
+        (registration_id, doctor_id, doctor_id, patient_id, patient_id),
     )
 
 
-def list_registrations(status=None):
+def list_registrations(status=None, *, patient_id=None):
     return fetch_all(
         "SELECT" + REGISTRATION_COLUMNS + REGISTRATION_JOINS
-        + " WHERE (%s IS NULL OR r.status = %s) ORDER BY r.id DESC",
-        (status, status),
+        + " WHERE (%s IS NULL OR r.status = %s) AND (%s IS NULL OR r.patient_id = %s) ORDER BY r.id DESC",
+        (status, status, patient_id, patient_id),
     )
 
 

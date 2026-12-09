@@ -8,7 +8,7 @@ from helpers import TEST_PASSWORD, book, csrf_token, execute, record_url, row, s
 
 
 def test_double_cancellation_restores_once_and_preserves_fee(app, client, admin_client, seed):
-    page = client.get("/?schedule=1")
+    page = client.get("/booking?schedule=1")
     assert "¥25.00" in page.text
     form = {"csrf_token": csrf_token(client), "schedule": 1, "patient_id": 1}
     assert client.post("/registrations", data=form).status_code == 303
@@ -61,7 +61,7 @@ def test_cancellation_rejects_recorded_visits(client, doctor_client, seed, statu
 
 
 def test_cancellation_racing_with_consultation_has_one_winner(client, doctor_client, seed):
-    client.get("/?schedule=1")
+    client.get("/booking?schedule=1")
     assert client.post("/registrations", data={
         "csrf_token": csrf_token(client), "schedule": 1, "patient_id": 1,
     }).status_code == 303
@@ -136,7 +136,7 @@ def test_staff_transfer_preserves_the_scheduled_department(admin_client, doctor_
     assert scalar(seed, "SELECT department_id FROM staff WHERE id = 1") == 2
     assert scalar(seed, "SELECT department_id FROM schedules WHERE id = 1") == 1
     assert "全科医学科" in doctor_client.get(record_url(appointment)).text
-    booking = client.get("/?schedule=1")
+    booking = client.get("/booking?schedule=1")
     assert 'name="schedule" value="1"' not in booking.text
     assert client.post("/registrations", data={
         "csrf_token": csrf_token(client), "schedule": 1, "patient_id": 2,

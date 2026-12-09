@@ -195,3 +195,22 @@ select:disabled { color: var(--muted); background-color: #f2f6f7; cursor: not-al
     .data-table th, .data-table td { padding: 8px 10px; }
     .record-form, .record-body, .record-actions { padding-inline: 16px; }
 }
+
+.identity-heading h1, .identity-login h1 { margin-top: 10px; }
+.identity-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: stretch; gap: 24px; }
+.identity-patient { padding: clamp(22px, 5vw, 48px); background: #edf7f4; border-color: #bdd8d1; }
+.identity-patient h2 { font-size: clamp(1.4rem, 3vw, 1.85rem); margin: 0 0 14px; }
+.identity-patient p { max-width: 32em; line-height: 1.7; }
+.identity-action { display: inline-flex; width: auto; padding-inline: 30px; }
+.identity-staff { display: grid; align-content: start; gap: 10px; }
+.identity-staff h2 { margin: 0 0 4px; font-size: 1.15rem; }
+.identity-role { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 15px 20px; text-decoration: none; color: inherit; }
+.identity-role:hover, .identity-role:focus-visible { border-color: var(--accent); background: #f5fbf9; }
+.identity-description { display: block; font-size: .875rem; color: var(--muted); margin-top: 4px; }
+.identity-arrow { color: var(--accent); font-size: 1.25rem; }
+.identity-login { max-width: 480px; margin: 0 auto; }
+.session-label { display: inline-flex; align-items: center; color: var(--muted); font-size: .875rem; }
+@media (max-width: 680px) {
+    .identity-layout { grid-template-columns: 1fr; }
+}
+.patient-actions { display: grid; gap: 20px; }

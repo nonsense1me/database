@@ -2,10 +2,10 @@ import os
 import secrets
 
 import mysql.connector
-from flask import Flask, flash, g, redirect, render_template, request, url_for
+from flask import Flask, abort, flash, g, redirect, render_template, request, url_for
 from mysql.connector import errorcode
 
-from . import auth, db, records, registrations, schedules, staff
+from . import auth, db, portal, records, registrations, schedules, staff
 from .catalog import bp as catalog_blueprint
 from .forms import booking_context, csrf_token, read_id, require_csrf
 from .patients import patients_blueprint
@@ -27,28 +27,45 @@ def create_app():
     app.cli.add_command(db.init_db_command)
     app.cli.add_command(auth.create_account)
     app.register_blueprint(auth.bp)
+    app.register_blueprint(portal.bp)
     app.register_blueprint(registrations.bp)
     app.register_blueprint(staff.bp)
-    app.jinja_env.globals.update(form_csrf_token=csrf_token, time_slot_labels=schedules.TIME_SLOTS)
+    app.jinja_env.globals.update(
+        form_csrf_token=csrf_token, time_slot_labels=schedules.TIME_SLOTS,
+        role_labels=auth.ROLE_LABELS, role_home=auth.ROLE_HOME,
+    )
     app.register_blueprint(patients_blueprint)
     app.register_blueprint(records.bp)
     app.register_blueprint(schedules.bp)
     app.register_blueprint(catalog_blueprint)
 
     @app.get("/")
-    @auth.roles_required("admin", "registrar", "doctor")
+    def landing():
+        return render_template("landing.html")
+
+    @app.get("/booking")
+    @auth.roles_required("registrar")
     def index():
-        if g.account["role"] != "registrar":
-            return redirect(url_for(auth.ROLE_HOME[g.account["role"]]), code=303)
+        return render_booking_page(request.args)
+
+    @app.get("/patient/booking")
+    @auth.roles_required("patient")
+    def patient_booking():
         return render_booking_page(request.args)
 
     @app.post("/registrations")
-    @auth.roles_required("registrar")
+    @auth.roles_required("registrar", "patient")
     def register():
         require_csrf("挂号表单已失效，请刷新页面后重试。")
         form = request.form
 
         patient_id = read_id(form, "patient_id")
+        patient_view = g.account["role"] == "patient"
+        if patient_view:
+            own_id = g.account["patient_id"]
+            if "patient_id" in form and patient_id != own_id:
+                abort(403, "患者账号只能为本人挂号。")
+            patient_id = own_id
         selection = booking_context(form)
         schedule_id = selection["schedule"]
         if patient_id is None or schedule_id is None:
@@ -66,6 +83,8 @@ def create_app():
             raise
 
         flash(f"挂号成功，挂号单号 {registration_id}。")
+        if patient_view:
+            return redirect(url_for("portal.registrations"), code=303)
         return redirect(url_for("index", **selection), code=303)
 
     @app.errorhandler(mysql.connector.Error)
@@ -91,8 +110,9 @@ def render_booking_page(values, *, error=None):
 
     schedules = db.list_schedules(department_id, doctor_id)
     selected_schedule = next((slot for slot in schedules if slot["id"] == schedule_id), None)
+    patient_view = g.account["role"] == "patient"
     patients = []
-    if selected_schedule and selected_schedule["remaining_slots"] > 0:
+    if not patient_view and selected_schedule and selected_schedule["remaining_slots"] > 0:
         patients = db.fetch_all("SELECT id, name FROM patients ORDER BY id")
     return render_template(
         "index.html",
@@ -103,6 +123,8 @@ def render_booking_page(values, *, error=None):
         schedules=schedules,
         selected_schedule=selected_schedule,
         patients=patients,
+        patient_view=patient_view,
+        booking_endpoint="patient_booking" if patient_view else "index",
         selected_patient_id=read_id(values, "patient_id"),
         csrf_token=csrf_token(),
         error=error,

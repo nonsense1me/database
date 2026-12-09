@@ -34,7 +34,7 @@ def first_id(text, pattern):
 
 def read_only_checks(admin, registrar):
     request = admin.request
-    status, text, _ = registrar.request("/")
+    status, text, _ = registrar.request("/booking")
     check("挂号页可以打开", status == 200 and "预约挂号" in text, "HTTP {}".format(status))
     _, text, _ = request("/departments")
     check("管理员导航里有科室管理和医生管理", 'href="/departments"' in text and 'href="/doctors"' in text)
@@ -53,7 +53,7 @@ def read_only_checks(admin, registrar):
     if department_id is not None:
         status, text, _ = request("/departments/{}/edit".format(department_id))
         check("编辑科室表单可以打开", status == 200 and "编辑科室" in text, "HTTP {}".format(status))
-        status, text, _ = registrar.request("/?department={}".format(department_id))
+        status, text, _ = registrar.request("/booking?department={}".format(department_id))
         check("挂号页按科室筛选可以打开", status == 200, "HTTP {}".format(status))
         status, text, _ = request("/doctors?department={}".format(department_id))
         check("医生列表按科室筛选可以打开", status == 200, "HTTP {}".format(status))
@@ -86,7 +86,7 @@ def read_only_checks(admin, registrar):
 
 def booking_check(registrar, schedule_id, patient_id):
     request = registrar.request
-    path = "/?schedule={}".format(schedule_id)
+    path = "/booking?schedule={}".format(schedule_id)
     status, text, _ = request(path)
     token = re.search(r'name="csrf_token" value="([^"]+)"', text)
     before = re.search(r'schedule-selected.*?余 (\d+) 号', text, flags=re.S)

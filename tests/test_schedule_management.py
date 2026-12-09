@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from threading import Barrier
 
@@ -43,7 +43,7 @@ def test_create_schedule_only_appears_in_matching_search_and_booking(admin_clien
     assert edit_link not in admin_client.get("/schedules", query_string={"doctor": 1, "date": visit_date}).text
     assert edit_link not in admin_client.get("/schedules", query_string={"doctor": 3, "date": "2020-01-01"}).text
 
-    booking = client.get("/", query_string={"doctor": 3, "schedule": schedule["id"]})
+    booking = client.get("/booking", query_string={"doctor": 3, "schedule": schedule["id"]})
     assert f'name="schedule" value="{schedule["id"]}"' in booking.text
     assert "余 5 号" in booking.text
 
@@ -51,7 +51,7 @@ def test_create_schedule_only_appears_in_matching_search_and_booking(admin_clien
 def test_historical_schedule_is_searchable_in_directory(admin_client, client, seed):
     execute(seed, "UPDATE schedules SET visit_date = %s WHERE id = 1", ("2020-01-02",))
     search = admin_client.get("/schedules", query_string={"date": "2020-01-02"})
-    booking = client.get("/", query_string={"schedule": 1})
+    booking = client.get("/booking", query_string={"schedule": 1})
 
     assert 'href="/schedules/1/edit"' in search.text
     assert 'name="schedule" value="1"' not in booking.text
@@ -97,6 +97,24 @@ def test_edit_schedule_locks_details_after_booking(admin_client, seed):
     assert scalar(seed, "SELECT schedule_id FROM registrations WHERE id = %s", (appointment,)) == 1
 
 
+def test_unchanged_locked_schedule_is_idempotent_and_unbooked_slot_can_change(admin_client, seed):
+    book(seed, schedule_id=1)
+    admin_client.get("/schedules/1/edit")
+    token = csrf_token(admin_client)
+    unchanged = {
+        "csrf_token": token, "doctor_id": 1, "time_slot": "FULL",
+        "visit_date": scalar(seed, "SELECT visit_date FROM schedules WHERE id = 1"),
+    }
+    assert admin_client.post("/schedules/1/edit", data=unchanged).status_code == 303
+    replacement = next_unused_date(seed)
+    assert admin_client.post("/schedules/2/edit", data={
+        "csrf_token": token, "doctor_id": 4, "visit_date": replacement, "time_slot": "PM",
+    }).status_code == 303
+    assert row(seed, "SELECT doctor_id, visit_date, time_slot FROM schedules WHERE id = 2") == {
+        "doctor_id": 4, "visit_date": date.fromisoformat(replacement), "time_slot": "PM",
+    }
+
+
 def test_adjust_slots_uses_deltas_and_rejects_negative_or_overflow_result(admin_client, seed):
     admin_client.get("/schedules/1/edit")
     form = {"csrf_token": csrf_token(admin_client)}
@@ -135,7 +153,7 @@ def test_concurrent_adjustment_and_booking_keep_correct_quota(app, seed, delta, 
             return client.post(path, data={**fields, "csrf_token": token}).status_code
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        booking = pool.submit(submit, "/registrations", {"schedule": 2, "patient_id": 1}, "registrar", "/?schedule=2")
+        booking = pool.submit(submit, "/registrations", {"schedule": 2, "patient_id": 1}, "registrar", "/booking?schedule=2")
         adjustment = pool.submit(submit, "/schedules/2/slots", {"slot_delta": delta}, "admin", "/schedules/2/edit")
         booking_status, adjustment_status = booking.result(timeout=20), adjustment.result(timeout=20)
 
@@ -149,7 +167,7 @@ def test_two_patients_racing_for_last_slot_cannot_oversell(app, seed):
 
     def submit(patient_id):
         with use_account(app.test_client(), "registrar") as client:
-            assert client.get("/?schedule=2").status_code == 200
+            assert client.get("/booking?schedule=2").status_code == 200
             token = csrf_token(client)
             barrier.wait(timeout=10)
             return client.post(
@@ -168,7 +186,7 @@ def test_two_patients_racing_for_last_slot_cannot_oversell(app, seed):
 
 @pytest.mark.parametrize(("patient_id", "status"), [(1, 409), (999999, 400)])
 def test_booking_insert_failure_rolls_back_slot_decrement(client, seed, patient_id, status):
-    assert client.get("/?schedule=1").status_code == 200
+    assert client.get("/booking?schedule=1").status_code == 200
     form = {"csrf_token": csrf_token(client), "schedule": 1}
     assert client.post("/registrations", data={**form, "patient_id": 1}).status_code == 303
     assert client.post("/registrations", data={**form, "patient_id": patient_id}).status_code == status

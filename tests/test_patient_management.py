@@ -78,7 +78,7 @@ def test_edit_invalid_fields_keeps_patient_unchanged(client, seed, name, identit
 def test_delete_unbooked_patient_removes_directory_and_booking_option(client, seed):
     assert 'href="/patients/3/edit"' in client.get("/patients").text
     assert 'action="/patients/3/delete"' in client.get("/patients/3/edit").text
-    assert "测试患者丙" in client.get("/?schedule=1").text
+    assert "测试患者丙" in client.get("/booking?schedule=1").text
 
     token = {"csrf_token": csrf_token(client)}
     deleted = client.post("/patients/3/delete", data=token, follow_redirects=True)
@@ -86,7 +86,7 @@ def test_delete_unbooked_patient_removes_directory_and_booking_option(client, se
     assert deleted.history[0].status_code == 303
     assert "患者已删除" in deleted.text
     assert "测试患者丙" not in deleted.text
-    assert "测试患者丙" not in client.get("/?schedule=1").text
+    assert "测试患者丙" not in client.get("/booking?schedule=1").text
     assert scalar(seed, "SELECT COUNT(*) FROM patients WHERE id = 3") == 0
     assert client.post("/patients/3/delete", data=token).status_code == 404
     assert client.get("/patients/3/edit").status_code == 404

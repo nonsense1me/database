@@ -85,9 +85,15 @@ CREATE TABLE IF NOT EXISTS medical_records (
 
 CREATE TABLE IF NOT EXISTS sys_accounts (
     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    staff_id INT UNSIGNED NOT NULL UNIQUE,
+    staff_id INT UNSIGNED UNIQUE,
+    patient_id INT UNSIGNED UNIQUE,
     username VARCHAR(60) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
-    role ENUM('admin', 'registrar', 'doctor') NOT NULL,
-    CONSTRAINT fk_accounts_staff FOREIGN KEY (staff_id) REFERENCES staff (id)
+    role ENUM('admin', 'registrar', 'doctor', 'patient') NOT NULL,
+    CONSTRAINT fk_accounts_staff FOREIGN KEY (staff_id) REFERENCES staff (id),
+    CONSTRAINT fk_accounts_patient FOREIGN KEY (patient_id) REFERENCES patients (id),
+    CONSTRAINT ck_accounts_owner CHECK (
+        (role = 'patient' AND patient_id IS NOT NULL AND staff_id IS NULL)
+        OR (role <> 'patient' AND staff_id IS NOT NULL AND patient_id IS NULL)
+    )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
