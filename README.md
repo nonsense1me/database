@@ -41,6 +41,8 @@ $env:MYSQL_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'MySQL 
 
 ## 验证
 
+首次在新机器复现、核对四个身份入口和准备答辩演示时，按 [干净环境复现清单](docs/clean-environment-checklist.md) 执行。
+
 自动化测试会重置 `TEST_MYSQL_DATABASE` 对应的数据库，默认 `hospital_registration_test`，自定义库名也须以 `_test` 结尾。先用 MySQL 管理员建独立测试库，测试账号需要在测试库有 `CREATE, REFERENCES, SELECT, INSERT, UPDATE, DELETE` 权限。复用旧结构测试库升级时还需要 `ALTER` 权限。
 
 ```powershell
