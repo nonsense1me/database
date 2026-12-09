@@ -6,7 +6,8 @@ from mysql.connector import IntegrityError, errorcode
 from werkzeug.security import generate_password_hash
 
 from . import db
-from .auth import ROLE_HOME, credentials_error, insert_account, insert_account_hash, roles_required
+from .account_lifecycle import insert_account_hash
+from .auth import ROLE_HOME, credentials_error, insert_account, roles_required
 from .forms import booking_context, csrf_token, require_csrf
 
 
@@ -84,7 +85,7 @@ def register():
                 """,
                 (name, identity_number, phone_number),
             )
-            insert_account_hash(username, password_hash, "patient", patient_id=cursor.lastrowid)
+            insert_account_hash(cursor, username, password_hash, "patient", patient_id=cursor.lastrowid)
     except IntegrityError as error:
         if error.errno != errorcode.ER_DUP_ENTRY:
             raise

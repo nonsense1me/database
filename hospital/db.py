@@ -6,7 +6,9 @@ import mysql.connector
 from flask import current_app, g
 from flask.cli import with_appcontext
 
+from .audit import write_audit
 from .migration import prepare_database
+from .settings import rule
 
 
 MAX_REMAINING_SLOTS = 2_147_483_647
@@ -19,6 +21,12 @@ def masked_identity(column):
 
 
 MASKED_PATIENT_IDENTITY = masked_identity("p.identity_number")
+
+
+def masked_phone(column):
+    return f"""CASE WHEN CHAR_LENGTH({column}) >= 8
+        THEN CONCAT(LEFT({column}, 3), '****', RIGHT({column}, 4))
+        WHEN {column} IS NOT NULL THEN '****' END AS masked_phone"""
 
 
 class ScheduleLocked(Exception):
@@ -93,7 +101,7 @@ def fetch_all(sql, parameters=()):
 def list_patients(query):
     return fetch_all(
         f"""
-        SELECT p.id, p.name, p.verification_status, {MASKED_PATIENT_IDENTITY},
+        SELECT p.id, p.name, p.verification_status, {MASKED_PATIENT_IDENTITY}, {masked_phone("p.phone_number")},
                EXISTS (SELECT 1 FROM sys_accounts AS a WHERE a.patient_id = p.id) AS has_account
         FROM patients AS p
         WHERE LOCATE(%s, p.name) > 0 OR %s = ''
@@ -106,7 +114,7 @@ def list_patients(query):
 def get_patient(patient_id):
     rows = fetch_all(
         f"""
-        SELECT p.id, p.name, p.verification_status, {MASKED_PATIENT_IDENTITY},
+        SELECT p.id, p.name, p.verification_status, {MASKED_PATIENT_IDENTITY}, {masked_phone("p.phone_number")},
                EXISTS (SELECT 1 FROM registrations AS r WHERE r.patient_id = p.id)
                    AS has_registrations,
                EXISTS (SELECT 1 FROM sys_accounts AS a WHERE a.patient_id = p.id) AS has_account
@@ -132,7 +140,7 @@ def update_patient(patient_id, name, identity_number):
 
 
 def verify_online_patient(patient_id, identity_number, phone_number):
-    with get_db().cursor() as cursor:
+    with transaction() as cursor:
         cursor.execute(
             """
             UPDATE patients SET verification_status = 'verified'
@@ -141,7 +149,10 @@ def verify_online_patient(patient_id, identity_number, phone_number):
             """,
             (patient_id, identity_number, phone_number),
         )
-        return cursor.rowcount == 1
+        if cursor.rowcount == 0:
+            return False
+        write_audit(cursor, "patient.verify", "patient", patient_id)
+        return True
 
 
 def delete_patient(patient_id):
@@ -284,10 +295,11 @@ def adjust_schedule_slots(schedule_id, delta):
             max_slots -= cursor.fetchone()["booked"]
         cursor.execute(
             """
-            UPDATE schedules SET remaining_slots = remaining_slots + %s
+            UPDATE schedules
+            SET total_slots = total_slots + %s, remaining_slots = remaining_slots + %s
             WHERE id = %s AND remaining_slots + %s BETWEEN 0 AND %s
             """,
-            (delta, schedule_id, delta, max_slots),
+            (delta, delta, schedule_id, delta, max_slots),
         )
         return cursor.rowcount == 1
 
@@ -303,11 +315,16 @@ def create_registration(patient_id, schedule_id):
         cursor.execute("SELECT verification_status FROM patients WHERE id = %s FOR UPDATE", (patient_id,))
         patient = cursor.fetchone()
         if patient and patient["verification_status"] == "online_unverified":
+            limit = rule("booking.max_unverified_active")
             cursor.execute(
-                "SELECT id FROM registrations WHERE patient_id = %s AND status = 'booked' LIMIT 1 FOR SHARE",
-                (patient_id,),
+                """
+                SELECT id FROM registrations WHERE patient_id = %s
+                  AND status IN ('booked', 'checked_in', 'in_consultation', 'pending_pay')
+                LIMIT %s FOR SHARE
+                """,
+                (patient_id, limit),
             )
-            if cursor.fetchone():
+            if len(cursor.fetchall()) >= limit:
                 raise UnverifiedPatientLimit
         cursor.execute(
             """
@@ -334,13 +351,14 @@ def cancel_registration(registration_id):
         schedule = lock_schedule(cursor, schedule_id)
         cursor.execute(
             """
-            UPDATE registrations AS r SET r.status = 'cancelled',
+            UPDATE registrations AS r SET r.status = 'cancelled', r.slot_released = TRUE,
+                r.cancelled_at = UTC_TIMESTAMP(), r.cancelled_by = %s,
                 r.cancelled_doctor_id = %s, r.cancelled_department_id = %s,
                 r.cancelled_visit_date = %s, r.cancelled_time_slot = %s
             WHERE r.id = %s AND r.status = 'booked'
               AND NOT EXISTS (SELECT 1 FROM medical_records AS m WHERE m.registration_id = r.id)
             """,
-            (schedule["doctor_id"], schedule["department_id"], schedule["visit_date"],
+            ((g.get("account") or {}).get("id"), schedule["doctor_id"], schedule["department_id"], schedule["visit_date"],
              schedule["time_slot"], registration_id),
         )
         if cursor.rowcount != 1:
@@ -348,6 +366,7 @@ def cancel_registration(registration_id):
         if schedule["remaining_slots"] >= MAX_REMAINING_SLOTS:
             raise SlotLimitExceeded
         cursor.execute("UPDATE schedules SET remaining_slots = remaining_slots + 1 WHERE id = %s", (schedule_id,))
+        write_audit(cursor, "registration.cancel", "registration", registration_id, details={"slot_released": True})
 
 
 REGISTRATION_COLUMNS = f"""
@@ -386,7 +405,7 @@ def list_registrations(status=None, *, patient_id=None):
     )
 
 
-def get_medical_record(registration_id):
+def get_medical_record(registration_id, *, confirmed_only=False):
     return fetch_one(
         """
         SELECT m.id, m.diagnosis, m.prescription, m.registration_id, m.doctor_id,
@@ -394,9 +413,9 @@ def get_medical_record(registration_id):
         FROM medical_records AS m
         LEFT JOIN doctors AS d ON d.id = m.doctor_id
         LEFT JOIN staff AS st ON st.id = d.staff_id
-        WHERE m.registration_id = %s
+        WHERE m.registration_id = %s AND (NOT %s OR m.record_status = 'confirmed')
         """,
-        (registration_id,),
+        (registration_id, confirmed_only),
     )
 
 
@@ -442,7 +461,14 @@ def create_medical_record(registration_id, diagnosis, prescription, *, doctor_id
         schedule = lock_schedule(cursor, registration["schedule_id"])
         if schedule["doctor_id"] != doctor_id:
             raise RegistrationNotFound
-        eligible_doctor(cursor, doctor_id, check_department=False)
+        cursor.execute("""
+            SELECT d.id FROM doctors AS d JOIN staff AS st ON st.id = d.staff_id
+            WHERE d.id = %s AND d.can_sign_record AND st.status = 'active'
+              AND st.staff_category = 'doctor' AND st.employment_type NOT IN ('resident', 'intern')
+            FOR SHARE
+        """, (doctor_id,))
+        if cursor.fetchone() is None:
+            raise ScheduleUnavailable
         cursor.execute("SELECT status FROM registrations WHERE id = %s FOR UPDATE", (registration_id,))
         status = cursor.fetchone()["status"]
         cursor.execute("SELECT id FROM medical_records WHERE registration_id = %s FOR SHARE", (registration_id,))
@@ -452,13 +478,14 @@ def create_medical_record(registration_id, diagnosis, prescription, *, doctor_id
             raise RegistrationClosed
         cursor.execute(
             """
-            INSERT INTO medical_records (diagnosis, prescription, registration_id, doctor_id)
-            VALUES (%s, %s, %s, %s)
+            INSERT INTO medical_records (diagnosis, prescription, registration_id, doctor_id, confirmed_by, confirmed_at)
+            VALUES (%s, %s, %s, %s, %s, UTC_TIMESTAMP())
             """,
-            (diagnosis, prescription, registration_id, doctor_id),
+            (diagnosis, prescription, registration_id, doctor_id, (g.get("account") or {}).get("id")),
         )
         record_id = cursor.lastrowid
-        cursor.execute("UPDATE registrations SET status = 'completed' WHERE id = %s", (registration_id,))
+        cursor.execute("UPDATE registrations SET status = 'completed', completed_at = UTC_TIMESTAMP() WHERE id = %s", (registration_id,))
+        write_audit(cursor, "record.confirm", "medical_record", record_id, details={"registration_id": registration_id})
         return record_id
 
 

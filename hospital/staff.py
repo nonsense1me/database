@@ -2,6 +2,8 @@ from flask import Blueprint, flash, redirect, render_template, request, url_for
 from mysql.connector import IntegrityError, errorcode
 
 from . import db
+from .account_lifecycle import revoke_account_tokens
+from .audit import write_audit
 from .auth import roles_required
 from .forms import read_id, read_fee, require_csrf
 from .patients import IDENTITY_FORMAT
@@ -132,8 +134,8 @@ def save(staff_id, values):
             )
             staff_id = cursor.lastrowid
         else:
-            cursor.execute("SELECT id FROM staff WHERE id = %s FOR UPDATE", (staff_id,))
-            cursor.fetchone()
+            cursor.execute("SELECT status FROM staff WHERE id = %s FOR UPDATE", (staff_id,))
+            previous = cursor.fetchone()
             cursor.execute("SELECT id FROM doctors WHERE staff_id = %s FOR UPDATE", (staff_id,))
             if cursor.fetchone() and values["staff_category"] != "doctor":
                 raise ValueError
@@ -145,6 +147,13 @@ def save(staff_id, values):
                 """,
                 (*parameters, staff_id),
             )
+            if previous and previous["status"] != "departed" and values["status"] == "departed":
+                cursor.execute("SELECT id FROM sys_accounts WHERE staff_id = %s FOR UPDATE", (staff_id,))
+                account = cursor.fetchone()
+                if account:
+                    cursor.execute("UPDATE sys_accounts SET session_version = session_version + 1 WHERE id = %s", (account["id"],))
+                    revoke_account_tokens(cursor, account["id"])
+                write_audit(cursor, "staff.depart", "staff", staff_id)
         if values["staff_category"] == "doctor":
             doctor_fields = (values["license_no"] or None, values["registration_fee"], values["can_schedule"])
             # Update by staff ID. An independently duplicated license must raise

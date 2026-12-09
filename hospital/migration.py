@@ -21,6 +21,7 @@ def prepare_database(connection, *, seed=False):
         try:
             run_sql(cursor, "schema.sql")
             upgrade_schema(cursor)
+            upgrade_workflow_schema(cursor)
             if seed:
                 run_sql(cursor, "seed.sql")
         except Exception:
@@ -130,10 +131,143 @@ def upgrade_schema(cursor):
                 ADD doctor_id INT UNSIGNED,
                 ADD CONSTRAINT fk_medical_records_doctor FOREIGN KEY (doctor_id) REFERENCES doctors (id)
         """)
-    if ("patients", "phone_number") not in columns:
-        cursor.execute("ALTER TABLE patients ADD phone_number VARCHAR(16) CHARACTER SET ascii")
-    if ("patients", "verification_status") not in columns:
+
+
+WORKFLOW_COLUMNS = {
+    "sys_accounts": {
+        "account_status": "ENUM('pending_activation','active','disabled') NOT NULL DEFAULT 'active'",
+        "session_version": "INT UNSIGNED NOT NULL DEFAULT 1",
+    },
+    "patients": {
+        "phone_number": "VARCHAR(16) CHARACTER SET ascii",
+        "verification_status": "ENUM('verified','online_unverified') NOT NULL DEFAULT 'verified'",
+        "no_show_count": "INT UNSIGNED NOT NULL DEFAULT 0",
+        "booking_banned_until": "DATETIME",
+    },
+    "doctors": {"can_sign_record": "BOOLEAN NOT NULL DEFAULT TRUE"},
+    "schedules": {
+        "total_slots": "BIGINT UNSIGNED",
+        "room": "VARCHAR(80)",
+        "start_time": "TIME",
+        "end_time": "TIME",
+        "registration_fee": "DECIMAL(8,2)",
+        "release_time": "DATETIME",
+        "booking_deadline": "DATETIME",
+        "status": "ENUM('open','closed','suspended') NOT NULL DEFAULT 'open'",
+        "suspend_reason": "VARCHAR(255)",
+        "next_queue_no": "INT UNSIGNED NOT NULL DEFAULT 0",
+    },
+    "registrations": {
+        "booking_no": "VARCHAR(40) CHARACTER SET ascii COLLATE ascii_bin",
+        "checkin_code": "CHAR(6) CHARACTER SET ascii COLLATE ascii_bin",
+        "booking_type": "ENUM('advance','same_day')",
+        "queue_no": "INT UNSIGNED",
+        "is_missed_call": "BOOLEAN NOT NULL DEFAULT FALSE",
+        "missed_call_count": "INT UNSIGNED NOT NULL DEFAULT 0",
+        "checkin_time": "DATETIME",
+        "consult_start_at": "DATETIME",
+        "completed_at": "DATETIME",
+        "cancel_reason": "VARCHAR(255)",
+        "cancelled_at": "DATETIME",
+        "cancelled_by": "INT UNSIGNED",
+        "slot_released": "BOOLEAN",
+        "no_show_at": "DATETIME",
+    },
+    "medical_records": {
+        "chief_complaint": "TEXT",
+        "record_status": "ENUM('draft','confirmed') NOT NULL DEFAULT 'confirmed'",
+        "confirmed_by": "INT UNSIGNED",
+        "confirmed_at": "DATETIME",
+        "version_no": "INT UNSIGNED NOT NULL DEFAULT 1",
+    },
+}
+
+
+def upgrade_workflow_schema(cursor):
+    cursor.execute("""
+        SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE
+        FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()
+    """)
+    existing = {
+        (table, name): (column_type, nullable == "YES")
+        for table, name, column_type, nullable in cursor.fetchall()
+    }
+    for previous, canonical in (("phone", "phone_number"), ("verify_status", "verification_status")):
+        old_key, new_key = ("patients", previous), ("patients", canonical)
+        if old_key in existing and new_key not in existing:
+            cursor.execute(f"ALTER TABLE patients RENAME COLUMN {previous} TO {canonical}")
+            existing[new_key] = existing.pop(old_key)
+    for table, columns in WORKFLOW_COLUMNS.items():
+        additions = [
+            f"ADD COLUMN {name} {definition}"
+            for name, definition in columns.items()
+            if (table, name) not in existing
+        ]
+        if additions:
+            cursor.execute(f"ALTER TABLE {table} " + ", ".join(additions))
+
+    if not existing["sys_accounts", "password_hash"][1]:
+        cursor.execute("ALTER TABLE sys_accounts MODIFY password_hash VARCHAR(255)")
+    if "no_show" not in existing["registrations", "status"][0]:
         cursor.execute("""
-            ALTER TABLE patients
-            ADD verification_status ENUM('verified', 'online_unverified') NOT NULL DEFAULT 'verified'
+            ALTER TABLE registrations MODIFY status
+                ENUM('booked','completed','cancelled','checked_in','in_consultation','no_show','pending_pay')
+                NOT NULL DEFAULT 'booked'
         """)
+    if ("registrations", "active_booking_flag") not in existing:
+        cursor.execute("""
+            ALTER TABLE registrations
+                DROP INDEX uq_registrations_effective, DROP COLUMN effective_patient_id,
+                ADD COLUMN active_booking_flag TINYINT GENERATED ALWAYS AS (
+                    CASE WHEN status IN ('booked','checked_in','in_consultation','completed','pending_pay') THEN 1 END
+                ) VIRTUAL,
+                ADD UNIQUE KEY uq_registrations_effective (schedule_id, patient_id, active_booking_flag)
+        """)
+
+    # Legacy cancellations always returned their slot. No-show and newer
+    # cancellations retain a slot unless their actual transaction released it.
+    if existing.get(("registrations", "slot_released"), ("", True))[1]:
+        cursor.execute("UPDATE registrations SET slot_released = (status = 'cancelled') WHERE slot_released IS NULL")
+        cursor.execute("ALTER TABLE registrations MODIFY slot_released BOOLEAN NOT NULL DEFAULT FALSE")
+    if existing.get(("schedules", "total_slots"), ("", True))[1]:
+        cursor.execute("""
+            UPDATE schedules AS s
+            LEFT JOIN (
+                SELECT schedule_id, COUNT(*) AS occupied FROM registrations
+                WHERE slot_released = FALSE GROUP BY schedule_id
+            ) AS slots ON slots.schedule_id = s.id
+            SET s.total_slots = s.remaining_slots + COALESCE(slots.occupied, 0)
+            WHERE s.total_slots IS NULL
+        """)
+        cursor.execute("ALTER TABLE schedules MODIFY total_slots BIGINT NOT NULL DEFAULT (remaining_slots)")
+    cursor.execute("""
+        SELECT TABLE_NAME, CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('sys_accounts', 'registrations', 'schedules')
+    """)
+    constraints = set(cursor.fetchall())
+    if ("registrations", "uq_registrations_booking_no") not in constraints:
+        cursor.execute("""
+            UPDATE registrations AS r JOIN schedules AS s ON s.id = r.schedule_id
+            SET r.booking_no = CONCAT('LEGACY-', r.id),
+                r.booking_type = IF(DATE(r.registered_at) = COALESCE(r.cancelled_visit_date, s.visit_date), 'same_day', 'advance')
+            WHERE r.booking_no IS NULL
+        """)
+    if ("sys_accounts", "ck_active_account_password") not in constraints:
+        cursor.execute("""
+            ALTER TABLE sys_accounts ADD CONSTRAINT ck_active_account_password
+            CHECK (account_status <> 'active' OR password_hash IS NOT NULL)
+        """)
+    if ("schedules", "ck_schedules_capacity") not in constraints:
+        cursor.execute("ALTER TABLE schedules ADD CONSTRAINT ck_schedules_capacity CHECK (total_slots >= 0)")
+    new_keys = {
+        "uq_registrations_booking_no": "booking_no",
+        "uq_schedule_checkin_code": "schedule_id, checkin_code",
+        "uq_schedule_queue_no": "schedule_id, queue_no",
+    }
+    additions = [
+        f"ADD UNIQUE KEY {name} ({columns})"
+        for name, columns in new_keys.items()
+        if ("registrations", name) not in constraints
+    ]
+    if additions:
+        cursor.execute("ALTER TABLE registrations " + ", ".join(additions))

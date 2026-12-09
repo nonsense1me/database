@@ -9,6 +9,7 @@ from mysql.connector import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from . import db
+from .account_lifecycle import credentials_error, insert_account as insert_account_row
 from .forms import require_csrf
 
 
@@ -33,15 +34,17 @@ def account_query(clause, value):
     return db.fetch_one(
         f"""
         SELECT a.id, a.username, a.password_hash, a.role, COALESCE(p.name, st.name) AS name,
-               p.id AS patient_id, d.id AS doctor_id
+               p.id AS patient_id, d.id AS doctor_id, st.id AS staff_id, st.status AS staff_status,
+               d.can_schedule, d.can_sign_record, a.session_version
         FROM sys_accounts AS a
         LEFT JOIN patients AS p ON p.id = a.patient_id
         LEFT JOIN staff AS st ON st.id = a.staff_id
         LEFT JOIN doctors AS d ON d.staff_id = st.id
-        WHERE {clause} = %s AND (
+        WHERE {clause} = %s AND a.account_status = 'active' AND (
             (a.role = 'patient' AND p.id IS NOT NULL)
-            OR (a.role <> 'patient' AND st.status = 'active'
-                AND (a.role <> 'doctor' OR (d.id IS NOT NULL AND {db.ACTIVE_DOCTOR})))
+            OR (a.role IN ('admin', 'registrar') AND st.status = 'active')
+            OR (a.role = 'doctor' AND d.id IS NOT NULL AND st.staff_category = 'doctor'
+                AND st.status IN ('active', 'on_leave'))
         )
         """,
         (value,),
@@ -51,7 +54,14 @@ def account_query(clause, value):
 @bp.before_app_request
 def load_account():
     account_id = session.get("account_id")
-    g.account = account_query("a.id", account_id) if account_id is not None else None
+    g.account = None
+    if account_id is not None:
+        version = session.get("session_version")
+        account = account_query("a.id", account_id) if version is not None else None
+        if account is None or account["session_version"] != version:
+            session.clear()
+        else:
+            g.account = account
 
 
 @bp.after_app_request
@@ -90,7 +100,7 @@ def login(role=None):
         valid_password = len(password) <= 256 and check_password_hash(password_hash, password)
         if valid_password and account and (role is None or role == account["role"]):
             session.clear()
-            session["account_id"] = account["id"]
+            session.update(account_id=account["id"], session_version=account["session_version"])
             return redirect(url_for(ROLE_HOME[account["role"]]), code=303)
         return render_template("login.html", role=role, error="无法使用此账号登录所选入口，请核对身份、账号和密码。"), 401
     return render_template("login.html", role=role)
@@ -119,12 +129,12 @@ def create_account(staff_no, username, role, password):
         SELECT st.id
         FROM staff AS st LEFT JOIN doctors AS d ON d.staff_id = st.id
         WHERE st.staff_no = %s AND st.status = 'active'
-          AND (%s <> 'doctor' OR (d.id IS NOT NULL AND {db.ACTIVE_DOCTOR}))
+          AND (%s <> 'doctor' OR (d.id IS NOT NULL AND st.staff_category = 'doctor'))
         """,
         (staff_no, role),
     )
     if staff is None:
-        raise click.ClickException("职工不存在、当前不在职，或不具备独立接诊资格。")
+        raise click.ClickException("职工不存在、当前不在职，或缺少对应的医生档案。")
     try:
         insert_account(username, password, role, staff_id=staff["id"])
     except IntegrityError as error:
@@ -132,24 +142,7 @@ def create_account(staff_no, username, role, password):
     click.echo("账号已创建。")
 
 
-def credentials_error(username, password):
-    if not 1 <= len(username.strip()) <= 60 or not 8 <= len(password) <= 256:
-        return "账号名最多 60 字符，密码长度为 8–256 字符。"
-    return None
-
-
 def insert_account(username, password, role, *, staff_id=None, patient_id=None):
-    insert_account_hash(
-        username, generate_password_hash(password), role, staff_id=staff_id, patient_id=patient_id,
-    )
-
-
-def insert_account_hash(username, password_hash, role, *, staff_id=None, patient_id=None):
-    with db.get_db().cursor() as cursor:
-        cursor.execute(
-            """
-            INSERT INTO sys_accounts (staff_id, patient_id, username, password_hash, role)
-            VALUES (%s, %s, %s, %s, %s)
-            """,
-            (staff_id, patient_id, username.strip(), password_hash, role),
-        )
+    """Compatibility entry point for existing account creation pages and CLI."""
+    with db.transaction() as cursor:
+        return insert_account_row(cursor, username, password, role, staff_id=staff_id, patient_id=patient_id)

@@ -3,11 +3,11 @@ from flask import Blueprint, flash, redirect, render_template, request, url_for
 from . import db
 from .auth import roles_required
 from .forms import require_csrf
+from .settings import REGISTRATION_STATUSES as STATUSES
 
 
 bp = Blueprint("registrations", __name__, url_prefix="/registrations")
 bp.before_request(roles_required("registrar")(lambda: None))
-STATUSES = {"booked": "已挂号", "completed": "已就诊", "cancelled": "已取消"}
 
 
 @bp.get("")

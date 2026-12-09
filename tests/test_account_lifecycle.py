@@ -1,0 +1,142 @@
+from concurrent.futures import ThreadPoolExecutor
+
+from helpers import TEST_PASSWORD, book, csrf_token, execute, record_url, row, scalar
+
+from hospital import db
+from hospital.account_lifecycle import (
+    change_password,
+    disable_account,
+    insert_account,
+    issue_token,
+    redeem_token,
+)
+
+
+NEW_PASSWORD = "new-course-test-pass"
+
+
+def login(browser, role, username, password=TEST_PASSWORD):
+    path = f"/login/{role}"
+    browser.get(path)
+    return browser.post(path, data={"csrf_token": csrf_token(browser), "username": username, "password": password})
+
+
+def auth_transaction(app, action, *args, **kwargs):
+    with app.app_context(), db.transaction() as cursor:
+        return action(cursor, *args, **kwargs)
+
+
+def test_activation_is_one_time_and_disable_revokes_existing_session(app, seed):
+    with app.app_context(), db.transaction() as cursor:
+        account_id = insert_account(cursor, "pending-doctor", None, "doctor", staff_id=3)
+        credential = issue_token(cursor, "activate", account_id=account_id)
+
+    browser = app.test_client()
+    assert login(browser, "doctor", "pending-doctor", NEW_PASSWORD).status_code == 401
+    assert scalar(seed, "SELECT password_hash FROM sys_accounts WHERE id = %s", (account_id,)) is None
+    token = row(seed, "SELECT LENGTH(digest) AS hash_len, TIMESTAMPDIFF(HOUR, UTC_TIMESTAMP(6), expires_at) AS hours "
+                      "FROM account_tokens WHERE account_id = %s", (account_id,))
+    assert token["hash_len"] == 32 and token["hours"] in {23, 24}
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        results = list(workers.map(
+            lambda _: auth_transaction(app, redeem_token, "activate", credential, NEW_PASSWORD),
+            range(2),
+        ))
+    assert results.count(account_id) == results.count(None) == 1
+    assert login(browser, "doctor", "pending-doctor", NEW_PASSWORD).status_code == 303
+    assert browser.get("/records").status_code == 200
+    assert auth_transaction(app, disable_account, account_id)
+    assert browser.get("/records").status_code == 303
+    with browser.session_transaction() as cookie:
+        assert "account_id" not in cookie
+    assert scalar(seed, "SELECT COUNT(*) FROM audit_logs WHERE target_id = %s AND action = 'account.disable'",
+                  (account_id,)) == 1
+
+
+def test_expired_replaced_and_failed_codes_are_rejected(app, seed):
+    first = auth_transaction(app, issue_token, "reset", account_id=11)
+    latest = auth_transaction(app, issue_token, "reset", account_id=11)
+    assert auth_transaction(app, redeem_token, "reset", first, NEW_PASSWORD) is None
+    selector, secret = latest.split(".")
+    invalid = selector + "." + ("B" if secret[0] == "A" else "A") + secret[1:]
+    count = app.config["HOSPITAL_RULES"].get("token.max_failed_attempts", 5)
+    for _ in range(count):
+        assert auth_transaction(app, redeem_token, "reset", invalid, NEW_PASSWORD) is None
+    assert auth_transaction(app, redeem_token, "reset", latest, NEW_PASSWORD) is None
+    assert scalar(seed, "SELECT MAX(failed_attempts) FROM account_tokens WHERE account_id = 11") == count
+    expired = auth_transaction(app, issue_token, "reset", account_id=11)
+    execute(seed, "UPDATE account_tokens SET expires_at = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND WHERE revoked_at IS NULL")
+    assert auth_transaction(app, redeem_token, "reset", expired, NEW_PASSWORD) is None
+
+
+def test_archive_activation_links_original_patient_after_identity_check(app, seed):
+    registration_id = book(seed, patient_id=2)
+    credential = auth_transaction(app, issue_token, "activate", patient_id=2)
+    assert auth_transaction(app, redeem_token, "activate", credential, NEW_PASSWORD,
+                            patient_id=1, username="archive") is None
+    account_id = auth_transaction(app, redeem_token, "activate", credential, NEW_PASSWORD,
+                                  patient_id=2, username="archive")
+    assert scalar(seed, "SELECT patient_id FROM sys_accounts WHERE id = %s", (account_id,)) == 2
+    assert scalar(seed, "SELECT patient_id FROM registrations WHERE id = %s", (registration_id,)) == 2
+    assert auth_transaction(app, issue_token, "activate", patient_id=2) is None
+    browser = app.test_client()
+    assert login(browser, "patient", "archive", NEW_PASSWORD).status_code == 303
+    assert browser.get("/patient/registrations").status_code == 200
+
+
+def test_reset_and_password_change_invalidate_separate_browser_sessions(app):
+    old, other = app.test_client(), app.test_client()
+    assert login(old, "admin", "admin").status_code == 303
+    assert login(other, "admin", "admin").status_code == 303
+    credential = auth_transaction(app, issue_token, "reset", account_id=11)
+    assert other.get("/schedules").status_code == 200
+    assert auth_transaction(app, redeem_token, "reset", credential, NEW_PASSWORD) == 11
+    assert old.get("/schedules").status_code == other.get("/schedules").status_code == 303
+    assert login(old, "admin", "admin", NEW_PASSWORD).status_code == 303
+    assert auth_transaction(app, change_password, 11, NEW_PASSWORD, TEST_PASSWORD)
+    assert old.get("/schedules").status_code == 303
+
+
+def test_login_schedule_eligibility_and_signing_are_independent(app, seed):
+    own = book(seed, patient_id=1, schedule_id=1)
+    execute(seed, "UPDATE doctors SET can_schedule = FALSE, can_sign_record = FALSE WHERE id = 1")
+    execute(seed, "UPDATE staff SET status = 'on_leave' WHERE id = 1")
+    doctor = app.test_client()
+    assert login(doctor, "doctor", "doctor").status_code == 303
+    assert doctor.get(record_url(own)).status_code == 200
+    payload = {"diagnosis": "测试", "prescription": "测试", "csrf_token": csrf_token(doctor)}
+    assert doctor.post(record_url(own), data=payload).status_code == 409
+    execute(seed, "UPDATE staff SET status = 'active' WHERE id = 1")
+    execute(seed, "UPDATE doctors SET can_sign_record = TRUE WHERE id = 1")
+    assert doctor.post(record_url(own), data=payload).status_code == 303
+
+
+def test_returning_staff_cannot_reuse_pre_departure_session_or_token(app, admin_client, seed):
+    doctor = app.test_client()
+    assert login(doctor, "doctor", "doctor").status_code == 303
+    reset = auth_transaction(app, issue_token, "reset", account_id=1)
+    path = "/staff/1/edit"
+    admin_client.get(path)
+    form = {
+        "csrf_token": csrf_token(admin_client), "staff_no": "D001", "name": "陈宁", "title": "主任医师",
+        "staff_category": "doctor", "department_id": "1", "employment_type": "contract",
+        "can_schedule": "1", "registration_fee": "25.00",
+    }
+    assert admin_client.post(path, data={**form, "status": "departed"}).status_code == 303
+    assert admin_client.post(path, data={**form, "status": "active"}).status_code == 303
+    assert doctor.get("/records").status_code == 303
+    assert auth_transaction(app, redeem_token, "reset", reset, NEW_PASSWORD) is None
+    assert scalar(seed, "SELECT COUNT(*) FROM audit_logs WHERE action = 'staff.depart' AND actor_role = 'admin'") == 1
+    assert login(doctor, "doctor", "doctor").status_code == 303
+
+
+def test_patient_queries_only_return_masked_identity_and_phone(app, seed):
+    execute(seed, "UPDATE patients SET phone_number = '13812345678' WHERE id = 1")
+    execute(seed, "UPDATE patients SET phone_number = '1234567' WHERE id = 2")
+    with app.app_context():
+        patient, short, absent = db.list_patients("")
+        assert patient["masked_phone"] == "138****5678"
+        assert short["masked_phone"] == "****"
+        assert absent["masked_phone"] is None
+        assert db.get_patient(1)["masked_identity_number"] == "**************0001"
+        assert "identity_number" not in patient and "phone_number" not in patient

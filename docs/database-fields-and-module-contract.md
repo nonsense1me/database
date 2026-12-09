@@ -7,7 +7,7 @@
 - **`doctors` 医生扩展**包含 `id`、唯一外键 `staff_id`、`license_no`、`registration_fee DECIMAL(8,2)`、`can_schedule`。新职工证件号由职工表单采集，由医生管理入口创建的档案可在职工管理补录。
 - **`schedules` 排班**包含 `id`、`doctor_id`、`department_id`（执行科室）、`visit_date DATE`、`time_slot`（`AM`、`PM`、`FULL`）和非负的 `remaining_slots`。医生、日期、时段联合唯一。
 - **`patients` 患者**包含 `id`、`name` 和唯一的 `identity_number CHAR(18)`。有挂号历史的患者受外键保护。
-- **`registrations` 挂号**包含 `id`、`registered_at`、`patient_id`、`schedule_id`、`status`（`booked`、`completed`、`cancelled`）和 `actual_fee DECIMAL(8,2)`。生成列 `effective_patient_id` 支撑有效挂号去重，旧挂号的未知费用为 NULL。取消时保存 `cancelled_doctor_id`、`cancelled_department_id`、`cancelled_visit_date` 和 `cancelled_time_slot`，便于在后续编辑原排班时保留取消记录。
+- **`registrations` 挂号**包含 `id`、`registered_at`、`patient_id`、`schedule_id`、`status` 和 `actual_fee DECIMAL(8,2)`。生成列 `active_booking_flag` 支撑有效挂号去重，旧挂号的未知费用为 NULL。取消时保存原医生、科室、出诊日期和时段，以便追溯。
 - **`medical_records` 病历**包含 `id`、唯一的 `registration_id`、`diagnosis`、`prescription`、`doctor_id`。录入时绑定登录医生，历史未知接诊人为 NULL。
 - **`sys_accounts` 账号**包含 `id`、唯一的 `staff_id` 或 `patient_id`、唯一的 `username`、`password_hash` 和 `role`（`admin`、`registrar`、`doctor`、`patient`）。患者账号仅绑定患者档案，其他账号仅绑定职工档案。登录后每次请求检查绑定和对应的资格。
 
@@ -22,3 +22,35 @@
 - **接诊医生**访问 `/records`，支持 `registration` 和 `patient` 搜索。使用 `GET/POST /registrations/<id>/record` 查看和录入诊断、处方。两项都必填，去掉首尾空白后各最多 2000 字。其他医生的挂号返回 404，挂号已取消或已有病历时提交返回 409。
 
 所有修改表单须提交 `csrf_token`。排班查询结果含 `id`（同 `schedule_id`）、`doctor_id`、`doctor_name`、`title`、`department_id`、`department_name`、`visit_date`、`time_slot`、`remaining_slots` 和 `registration_fee`。日期以 MySQL 当天为判断基础。
+
+## 整改 v2.0 公共接口交接
+
+### 登录、激活与审计
+
+- 调用 `hospital.account_lifecycle` 的写入方法时传入同一个 `db.transaction()` 的字典游标。账号开通、档案写入、签发凭据与业务审计可在同一事务提交。现有 `hospital.auth.insert_account` 仍用于直接开通，内部自带事务。
+- `insert_account(cursor, username, password, role, staff_id=…)` 返回账号 ID。密码传 `None` 创建待激活账号，已有密码时直接启用。患者归属改传 `patient_id`。用户名、职工归属和患者归属都受数据库唯一约束。
+- `issue_token(cursor, "activate", account_id=…)` 为待激活账号签发凭据。窗口已核验且尚未绑定账号的患者用 `issue_token(cursor, "activate", patient_id=…)`。`"reset"` 只能用于启用的已有账号。返回凭据或 `None`，成功重发会撤销旧码。发放方完成授权或身份核验后才可调用，凭据只在安全发放时展示。
+- `redeem_token(cursor, kind, credential, password)` 成功返回账号 ID，失败返回 `None`。窗口建档接管还需传入**服务端按身份证明校验得出的** `patient_id`，以及用户填写的 `username`。失败后正常提交事务保留错误次数，页面使用 `IDENTITY_ERROR`。绑定出现唯一冲突时回滚并返回同一提示。凭据按 UTC 计时，默认激活 24 小时、重置 15 分钟、连续输错 5 次作废。库中只存凭据各段的 SHA-256 摘要。
+- `change_password(cursor, account_id, current_password, new_password)` 与 `disable_account(cursor, account_id)` 返回布尔值。停用和完成重置或改密会更新 `session_version`。管理员在签发重置凭据时也可传 `invalidate_sessions=True`，使当时的会话立即失效。旧版浏览器会话需重新登录，旧账号密码哈希继续有效。
+- `write_audit(cursor, action, target_type, target_id, reason=…, details=…)` 从请求读取操作人，系统任务记为 `system`。原因与详情仅传业务编号、状态、计数和必要原因。凭据、证件号、手机号和病历正文不得写入审计。新增业务写操作请在原事务中记录。
+- `roles_required` 负责入口角色校验。业务查询与写入仍须按 `g.account["patient_id"]` 或 `g.account["doctor_id"]` 校验目标归属。账号状态、职工在岗状态、排班资格与病历签署权分别判断。未核验患者、离线激活及院内管理操作的页面入口由对应模块接入。
+
+### 状态、号源与病历
+
+- `hospital.settings.REGISTRATION_STATUSES` 定义核心六态。数据库预留 `pending_pay`。有效态去重包含 `booked`、`checked_in`、`in_consultation`、`completed` 和 `pending_pay`，与待诊列表或业务限号各自使用的状态区间独立。
+- 并发挂号、退号和签到，沿用先锁排班、再修改对应挂号的顺序。新增跨排班患者限号操作需要在同一事务串行化该患者的预约请求。候诊号与核销码在同一排班内唯一，预约编号全局唯一。历史预约编号回填为 `LEGACY-<挂号 ID>`，历史记录的核销码、签到与接诊时刻留空。
+- `schedules.total_slots = remaining_slots + 未释放的占用笔数`。迁移时旧版取消默认已返号。此后只有实际返号的事务才设置 `registrations.slot_released = TRUE`，停诊取消和爽约仍保留占用。存量 `FULL`、原日期和主键保留，缺失的时段起止和放号时间保持空值，具体默认映射由排班和预约模块统一后填写。
+- `medical_records.record_status` 区分草稿与已确认。旧病历保留为 `confirmed`、版本号 1，未知的确认人、确认时间不回填。患者查询同时校验已完成挂号、本人归属及已确认病历。修订快照使用 `medical_record_revisions`。
+- 所有业务参数从 `hospital.settings.rule(key)` 读取。可用 JSON 环境变量 `FLASK_HOSPITAL_RULES` 单独覆盖演示配置。当前默认爽约宽限期 30 分钟，退号配置采用开诊前小时数表达；演示值和规则边界由联调确认。
+
+### 迁移验收
+
+在旧库逻辑备份恢复出的独立副本中执行 `flask --app hospital init-db` 两次。迁移演练使用不带 `--seed` 的命令，以免演示数据影响行数对账。使用 [verify_workflow_migration.sql](../sql/verify_workflow_migration.sql) 核对账号归属、行数、状态和余号。再用另一副本验证原备份能恢复、原账号能登录，核对未完成挂号状态和历史病历。共享库升级前应以该库的实际备份重新执行相同对账。
+
+### 12 月 9 日验证记录
+
+- 使用 MySQL 8.0.46 的独立实例，以 `bb0874e` 的旧版 SQL 和模拟数据创建源库，并补入旧管理员和三种历史挂号状态。对源库做逻辑备份，两次从备份恢复分别用于候选迁移和原版恢复验证。
+- 同一迁移副本连续升级两次均成功。无孤儿账号，8 张核心表的原字段逐行一致，`booked`、`completed`、`cancelled` 各 1 条，排班余号与未释放占用对账无差异。旧管理员登录成功，原病历保持已确认第 1 版，缺失的签到、接诊与病历确认时间保留为空。另一副本恢复后与旧库快照一致。
+- 全量 pytest 106 项通过。挂号、病历、科室与医生三个 HTTP 冒烟脚本通过。验证了激活码并发仅消费一次、重发和超限作废、重置及离职后旧会话失效、患者归属与敏感信息保护，以及退号和病历确认审计。
+- 共享库的实际备份对账及新增页面上的 A1/A9 联调仍待进行。停诊、解封和病历修订调用现有审计接口后，随对应模块验收留痕。
+- 同步远端 `6fffcc4` 后，患者模块统一使用 `phone_number` 和 `verification_status`。线上开户在原事务中写入公共账号审计，窗口核验成功同事务留痕。组合版本 110 项 pytest 全部通过。对远端旧版和本地整改预览版的独立样库分别迁移两次，已验证联系方式和待核验状态保留。

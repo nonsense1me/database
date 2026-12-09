@@ -69,7 +69,7 @@ def main():
         SELECT p.id, p.name FROM patients AS p
         WHERE NOT EXISTS (
             SELECT 1 FROM registrations AS r
-            WHERE r.patient_id = p.id AND r.schedule_id = %s AND r.status <> 'cancelled'
+            WHERE r.patient_id = p.id AND r.schedule_id = %s AND r.active_booking_flag = 1
         )
         ORDER BY p.id LIMIT 1
         """,
@@ -89,7 +89,7 @@ def main():
         sys.exit("booking failed with HTTP {}".format(status))
     registration = one(
         conn,
-        "SELECT id FROM registrations WHERE schedule_id = %s AND effective_patient_id = %s",
+        "SELECT id FROM registrations WHERE schedule_id = %s AND patient_id = %s AND active_booking_flag = 1",
         (slot["id"], patient["id"]),
     )
     registration_id = registration["id"]
