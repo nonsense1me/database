@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-09T17:03:27",
+  "generated_at": "2026-12-09T18:11:24",
   "cases": {
     "A3": {
       "title": "并发抢最后一个号",
@@ -10,7 +10,7 @@
         },
         {
           "ok": true,
-          "id": 171
+          "id": 185
         }
       ],
       "success_count": 1,
@@ -40,28 +40,28 @@
       "attempts": [
         {
           "ok": true,
-          "queue_no": 8,
-          "already_checked_in": true
+          "queue_no": 9,
+          "already_checked_in": false
         },
         {
           "ok": true,
-          "queue_no": 8,
-          "already_checked_in": false
+          "queue_no": 9,
+          "already_checked_in": true
         }
       ],
       "queue_numbers": [
-        8
+        9
       ],
       "final": {
         "status": "checked_in",
-        "queue_no": 8
+        "queue_no": 9
       },
       "rows_with_queue_no": 1,
       "passed": true
     },
     "A8": {
       "title": "未到诊结算幂等",
-      "first_run_settled": 7,
+      "first_run_settled": 3,
       "second_run_settled": 0,
       "passed": true
     }
