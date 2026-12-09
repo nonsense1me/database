@@ -54,7 +54,7 @@ def main():
         JOIN sys_accounts AS a ON a.staff_id = st.id AND a.username = %s
         JOIN departments AS dept ON dept.id = s.department_id
         WHERE dept.status = 'active' AND st.department_id = s.department_id
-          AND s.visit_date >= CURRENT_DATE AND s.remaining_slots > 0
+          AND TIMESTAMP(s.visit_date, CASE s.time_slot WHEN 'PM' THEN '13:00:00' ELSE '08:00:00' END) > NOW() + INTERVAL 120 MINUTE AND s.remaining_slots > 0
         ORDER BY s.visit_date, s.id
         LIMIT 1
         """,
@@ -71,9 +71,23 @@ def main():
             SELECT 1 FROM registrations AS r
             WHERE r.patient_id = p.id AND r.schedule_id = %s AND r.status <> 'cancelled'
         )
+        AND NOT EXISTS (
+            SELECT 1 FROM registrations AS r_lim
+            JOIN schedules AS s_lim ON s_lim.id = r_lim.schedule_id
+            WHERE r_lim.patient_id = p.id
+              AND r_lim.status NOT IN ('cancelled', 'no_show')
+              AND (s_lim.visit_date, s_lim.department_id) = (
+                  SELECT visit_date, department_id FROM schedules WHERE id = %s
+              )
+        )
+        AND (
+            SELECT COUNT(*) FROM registrations AS r_ref
+            WHERE r_ref.patient_id = p.id AND r_ref.status = 'cancelled'
+              AND r_ref.registered_at >= NOW() - INTERVAL 7 DAY
+        ) < 3
         ORDER BY p.id LIMIT 1
         """,
-        (slot["id"],),
+        (slot["id"], slot["id"]),
     )
     if patient is None:
         sys.exit("every patient already booked that schedule; reseed the demo data")

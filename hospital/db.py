@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from datetime import date, datetime, time, timedelta
 from uuid import uuid4
 
 import click
@@ -10,6 +11,13 @@ from .migration import prepare_database
 
 
 MAX_REMAINING_SLOTS = 2_147_483_647
+
+# —— 放号与限号参数（对应 docs/booking-state-contract.md §8，答辩演示值）——
+BOOK_AHEAD_DAYS = 14                 # 只开放未来 14 天内的排班
+BOOK_CLOSE_MINUTES_BEFORE_START = 120  # 开诊前 120 分钟停挂
+REFUND_COOLDOWN_DAYS = 7             # 退号冷却统计窗口
+REFUND_LIMIT_IN_COOLDOWN = 3         # 窗口内主动退号达到 3 次，暂停线上预约
+TIME_SLOT_START = {"AM": time(8, 0), "PM": time(13, 0), "FULL": time(8, 0)}
 
 
 def masked_identity(column):
@@ -53,6 +61,19 @@ def fetch_one(sql, parameters=()):
 
 class ScheduleUnavailable(Exception):
     """The selected schedule has no bookable slots."""
+
+
+class BookingWindowClosed(Exception):
+    """The schedule is outside the open-booking or before the cut-off time."""
+
+
+class BookingLimitExceeded(Exception):
+    """A patient-level booking limit blocks this registration."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+        self.message = message
 
 
 class RegistrationNotFound(Exception):
@@ -274,11 +295,83 @@ def adjust_schedule_slots(schedule_id, delta):
         return cursor.rowcount == 1
 
 
+def schedule_start(schedule):
+    """排班开诊时刻：由 visit_date 与 time_slot 推导（时段定义见契约文档 §2.2）。"""
+    start = TIME_SLOT_START.get(schedule["time_slot"], time(8, 0))
+    return datetime.combine(schedule["visit_date"], start)
+
+
+def booking_window_error(now, schedule):
+    """放号/停挂校验。返回错误文案，None 表示可以预约。"""
+    start = schedule_start(schedule)
+    if schedule["visit_date"] < now.date():
+        return "该排班已过期，请选择今天或之后的排班。"
+    if schedule["visit_date"] > (now + timedelta(days=BOOK_AHEAD_DAYS)).date():
+        return f"排班只开放未来 {BOOK_AHEAD_DAYS} 天内的预约。"
+    if now >= start - timedelta(minutes=BOOK_CLOSE_MINUTES_BEFORE_START):
+        return (
+            f"开诊前 {BOOK_CLOSE_MINUTES_BEFORE_START // 60} 小时停止挂号，"
+            "请选择更晚的排班，或到医院窗口办理。"
+        )
+    return None
+
+
+def enforce_booking_limits(cursor, patient_id, schedule, now):
+    """患者维度的限号规则（契约文档 §4.2）。命中时抛出 BookingLimitExceeded。"""
+    cursor.execute(
+        """
+        SELECT
+            SUM(s.visit_date = %s AND s.department_id = %s) AS same_day_dept,
+            SUM(s.visit_date = %s AND s.time_slot = %s) AS same_day_slot
+        FROM registrations AS r
+        JOIN schedules AS s ON s.id = r.schedule_id
+        WHERE r.patient_id = %s
+          AND r.status NOT IN ('cancelled', 'no_show')
+          AND r.schedule_id <> %s
+        """,
+        (
+            schedule["visit_date"], schedule["department_id"],
+            schedule["visit_date"], schedule["time_slot"],
+            patient_id, schedule["id"],
+        ),
+    )
+    counts = cursor.fetchone() or {}
+    if counts.get("same_day_dept"):
+        raise BookingLimitExceeded(
+            "LIMIT_DAY_DEPT", "同一患者同一天在同一科室只能预约 1 个号。"
+        )
+    if (counts.get("same_day_slot") or 0) >= 2:
+        raise BookingLimitExceeded(
+            "LIMIT_SLOT", "同一患者同一就诊日的同一时段最多预约 2 个号。"
+        )
+
+    cursor.execute(
+        """
+        SELECT COUNT(*) AS refunds
+        FROM registrations
+        WHERE patient_id = %s AND status = 'cancelled'
+          AND registered_at >= %s
+        """,
+        (patient_id, now - timedelta(days=REFUND_COOLDOWN_DAYS)),
+    )
+    refunds = (cursor.fetchone() or {}).get("refunds") or 0
+    if refunds >= REFUND_LIMIT_IN_COOLDOWN:
+        raise BookingLimitExceeded(
+            "LIMIT_REFUND_COOLDOWN",
+            f"{REFUND_COOLDOWN_DAYS} 天内已退号 {refunds} 次，请到医院窗口办理。",
+        )
+
+
 def create_registration(patient_id, schedule_id):
+    now = datetime.now()
     with transaction() as cursor:
         schedule = lock_schedule(cursor, schedule_id)
         if schedule is None:
             raise ScheduleUnavailable
+        window_error = booking_window_error(now, schedule)
+        if window_error:
+            raise BookingWindowClosed(window_error)
+        enforce_booking_limits(cursor, patient_id, schedule, now)
         doctor = eligible_doctor(cursor, schedule["doctor_id"], schedule["department_id"])
         cursor.execute(
             """

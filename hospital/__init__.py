@@ -75,6 +75,10 @@ def create_app():
             registration_id = db.create_registration(patient_id, schedule_id)
         except db.ScheduleUnavailable:
             return render_booking_page(form, error="该排班已约满、已过期或不存在，请重新选择。"), 409
+        except db.BookingWindowClosed as error:
+            return render_booking_page(form, error=str(error)), 409
+        except db.BookingLimitExceeded as error:
+            return render_booking_page(form, error=error.message), 429
         except mysql.connector.IntegrityError as error:
             if error.errno == errorcode.ER_DUP_ENTRY:
                 return render_booking_page(form, error="该患者已经预约过这个排班。"), 409

@@ -20,7 +20,7 @@ def find_slot(cursor, comparison, minimum):
         JOIN doctors AS d ON d.id = s.doctor_id
         JOIN staff AS st ON st.id = d.staff_id
         JOIN departments AS dept ON dept.id = s.department_id
-        WHERE s.visit_date >= CURRENT_DATE AND s.remaining_slots {comparison} %s
+        WHERE TIMESTAMP(s.visit_date, CASE s.time_slot WHEN 'PM' THEN '13:00:00' ELSE '08:00:00' END) > NOW() + INTERVAL 120 MINUTE AND s.remaining_slots {comparison} %s
           AND d.can_schedule AND st.status = 'active' AND st.staff_category = 'doctor'
           AND st.employment_type NOT IN ('resident', 'intern')
           AND dept.status = 'active' AND st.department_id = s.department_id
@@ -36,8 +36,23 @@ def find_slot(cursor, comparison, minimum):
     cursor.execute("""
         SELECT p.id FROM patients AS p WHERE NOT EXISTS (
             SELECT 1 FROM registrations AS r WHERE r.schedule_id = %s AND r.effective_patient_id = p.id
-        ) ORDER BY p.id LIMIT 2
-    """, (slot["id"],))
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM registrations AS r_lim
+            JOIN schedules AS s_lim ON s_lim.id = r_lim.schedule_id
+            WHERE r_lim.patient_id = p.id
+              AND r_lim.status NOT IN ('cancelled', 'no_show')
+              AND (s_lim.visit_date, s_lim.department_id) = (
+                  SELECT visit_date, department_id FROM schedules WHERE id = %s
+              )
+        )
+        AND (
+            SELECT COUNT(*) FROM registrations AS r_ref
+            WHERE r_ref.patient_id = p.id AND r_ref.status = 'cancelled'
+              AND r_ref.registered_at >= NOW() - INTERVAL 7 DAY
+        ) < 3
+        ORDER BY p.id LIMIT 2
+    """, (slot["id"], slot["id"]))
     return slot, [p["id"] for p in cursor.fetchall()]
 
 
