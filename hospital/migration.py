@@ -180,3 +180,42 @@ def upgrade_schema(cursor):
                 ) VIRTUAL,
                 ADD CONSTRAINT uq_registrations_effective UNIQUE (schedule_id, effective_patient_id)
         """)
+
+    # —— 何欣忆 Q1–Q5：医生工作台、草稿/确认与修订留痕 ——
+    if ("doctors", "can_sign_record") not in columns:
+        cursor.execute("ALTER TABLE doctors ADD can_sign_record BOOLEAN NOT NULL DEFAULT TRUE")
+    if ("registrations", "consult_started_at") not in columns:
+        cursor.execute("ALTER TABLE registrations ADD consult_started_at DATETIME NULL")
+    if ("medical_records", "status") not in columns:
+        cursor.execute("""
+            ALTER TABLE medical_records
+                ADD status ENUM('draft', 'confirmed') NOT NULL DEFAULT 'confirmed',
+                ADD version INT UNSIGNED NOT NULL DEFAULT 1,
+                ADD confirmed_at DATETIME NULL,
+                ADD confirmed_by INT UNSIGNED NULL,
+                ADD revision_reason VARCHAR(200) NULL,
+                ADD created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                ADD updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        """)
+        # Rows written by the old module were all final records; mark them confirmed.
+        cursor.execute("""
+            UPDATE medical_records
+               SET status = 'confirmed', version = 1,
+                   confirmed_at = COALESCE(confirmed_at, NOW())
+             WHERE status = 'confirmed'
+        """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS medical_record_revisions (
+            id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            record_id INT UNSIGNED NOT NULL,
+            version INT UNSIGNED NOT NULL,
+            diagnosis TEXT NOT NULL,
+            prescription TEXT NOT NULL,
+            revised_by INT UNSIGNED NULL,
+            revised_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            reason VARCHAR(200) NOT NULL,
+            CONSTRAINT uq_medical_record_revisions UNIQUE (record_id, version),
+            CONSTRAINT fk_medical_record_revisions_record FOREIGN KEY (record_id)
+                REFERENCES medical_records (id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    """)

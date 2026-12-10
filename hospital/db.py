@@ -113,6 +113,22 @@ class DuplicateMedicalRecord(Exception):
     """The registration already has a medical record."""
 
 
+class ConsultationNotStarted(Exception):
+    """The doctor has not started the consultation for this registration."""
+
+
+class SigningNotAllowed(Exception):
+    """The doctor does not hold the medical-record signing right."""
+
+
+class RecordNotConfirmed(Exception):
+    """Only a confirmed record may be shown to the patient or revised."""
+
+
+class RevisionReasonRequired(Exception):
+    """A revision must carry a reason for the audit trail."""
+
+
 def get_db():
     if "db" not in g:
         g.db = mysql.connector.connect(
@@ -201,6 +217,13 @@ ACTIVE_DOCTOR = """
     st.status = 'active' AND st.staff_category = 'doctor'
     AND st.employment_type NOT IN ('resident', 'intern')
     AND d.can_schedule = TRUE
+"""
+
+# 规培生/实习生没有独立处方权；签署病历还受 can_sign_record 单独控制。
+SIGNING_DOCTOR = """
+    st.status = 'active' AND st.staff_category = 'doctor'
+    AND st.employment_type NOT IN ('resident', 'intern')
+    AND d.can_sign_record = TRUE
 """
 
 
@@ -788,6 +811,7 @@ REGISTRATION_COLUMNS = f"""
     doc.id AS doctor_id, st.name AS doctor_name, st.title,
     dept.id AS department_id, dept.name AS department_name,
     r.cancelled_by_reason, r.queue_no, r.checkin_code,
+    r.consult_started_at, r.confirm_doctor_id,
     EXISTS (SELECT 1 FROM medical_records AS m WHERE m.registration_id = r.id) AS has_record
 """
 
@@ -817,17 +841,24 @@ def list_registrations(status=None, *, patient_id=None):
     )
 
 
-def get_medical_record(registration_id):
+MEDICAL_RECORD_COLUMNS = """
+    m.id, m.diagnosis, m.prescription, m.registration_id, m.doctor_id,
+    m.status AS record_status, m.version, m.confirmed_at, m.revision_reason, m.updated_at,
+    st.name AS attending_doctor
+"""
+
+MEDICAL_RECORD_JOINS = """
+    FROM medical_records AS m
+    LEFT JOIN doctors AS d ON d.id = m.doctor_id
+    LEFT JOIN staff AS st ON st.id = d.staff_id
+"""
+
+
+def get_medical_record(registration_id, *, confirmed_only=False):
     return fetch_one(
-        """
-        SELECT m.id, m.diagnosis, m.prescription, m.registration_id, m.doctor_id,
-               st.name AS attending_doctor
-        FROM medical_records AS m
-        LEFT JOIN doctors AS d ON d.id = m.doctor_id
-        LEFT JOIN staff AS st ON st.id = d.staff_id
-        WHERE m.registration_id = %s
-        """,
-        (registration_id,),
+        "SELECT" + MEDICAL_RECORD_COLUMNS + MEDICAL_RECORD_JOINS
+        + " WHERE m.registration_id = %s AND (NOT %s OR m.status = 'confirmed')",
+        (registration_id, confirmed_only),
     )
 
 
@@ -835,7 +866,8 @@ def list_medical_records(registration_id=None, patient_name=None, *, doctor_id, 
     return fetch_all(
         """
         SELECT m.id, m.diagnosis, m.prescription, m.registration_id, r.registered_at,
-               r.status, p.name AS patient_name, s.visit_date, st.name AS doctor_name,
+               r.status, m.status AS record_status, m.version,
+               p.name AS patient_name, s.visit_date, st.name AS doctor_name,
                st.title, dept.name AS department_name
         """ + REGISTRATION_JOINS + """
         JOIN medical_records AS m ON m.registration_id = r.id
@@ -862,35 +894,292 @@ def list_registrations_without_record(*, doctor_id, limit=20):
     return rows, total["total"]
 
 
-def create_medical_record(registration_id, diagnosis, prescription, *, doctor_id):
+def list_doctor_queue(doctor_id, *, limit=50):
+    """Checked-in patients of this doctor's own schedules, ordered by queue number.
+
+    ``missed`` patients stay in the list at the end so the doctor can call them back
+    after the live queue without blocking the next patient.
+    """
+    where = """
+        WHERE s.doctor_id = %s AND r.status IN ('checked_in', 'missed')
+    """
+    columns = """
+        r.id, r.status, r.queue_no, r.checked_in_at, r.missed_at, r.consult_started_at,
+        p.id AS patient_id, p.name AS patient_name, """ + MASKED_PATIENT_IDENTITY + """,
+        s.visit_date, s.time_slot, dept.name AS department_name,
+        EXISTS (SELECT 1 FROM medical_records AS m WHERE m.registration_id = r.id) AS has_record
+    """
+    joins = """
+        FROM registrations AS r
+        JOIN patients AS p ON p.id = r.patient_id
+        JOIN schedules AS s ON s.id = r.schedule_id
+        JOIN departments AS dept ON dept.id = s.department_id
+    """
+    order = """
+        ORDER BY (r.status = 'missed') ASC,
+                 CASE WHEN r.queue_no IS NULL THEN 4294967295 ELSE r.queue_no END ASC,
+                 r.id ASC
+        LIMIT %s
+    """
+    return fetch_all("SELECT" + columns + joins + where + order, (doctor_id, limit))
+
+
+def signing_doctor(cursor, doctor_id):
+    cursor.execute(
+        f"""
+        SELECT d.id FROM doctors AS d
+        JOIN staff AS st ON st.id = d.staff_id
+        WHERE d.id = %s AND {SIGNING_DOCTOR} FOR SHARE
+        """,
+        (doctor_id,),
+    )
+    if cursor.fetchone() is None:
+        raise SigningNotAllowed
+
+
+def _record_context(cursor, registration_id, doctor_id):
+    """Lock the schedule first, then the registration, following §4.1 of the contract."""
+    cursor.execute("SELECT schedule_id FROM registrations WHERE id = %s", (registration_id,))
+    registration = cursor.fetchone()
+    if registration is None:
+        raise RegistrationNotFound
+    schedule = lock_schedule(cursor, registration["schedule_id"])
+    if schedule["doctor_id"] != doctor_id:
+        raise RegistrationNotFound
+    signing_doctor(cursor, doctor_id)
+    cursor.execute(
+        """
+        SELECT status, consult_started_at, confirm_doctor_id
+          FROM registrations WHERE id = %s FOR UPDATE
+        """,
+        (registration_id,),
+    )
+    state = cursor.fetchone()
+    cursor.execute("SELECT * FROM medical_records WHERE registration_id = %s FOR SHARE", (registration_id,))
+    return state, cursor.fetchone()
+
+
+def _ensure_open_for_doctors(state, doctor_id):
+    if state["status"] not in ("booked", "checked_in"):
+        raise RegistrationClosed
+    if state["status"] == "checked_in" and state["consult_started_at"] is None:
+        raise ConsultationNotStarted
+    if state["confirm_doctor_id"] not in (None, doctor_id):
+        raise RegistrationNotFound
+
+
+def _start_consultation(cursor, registration_id, doctor_id, *, force=False):
+    if force:
+        cursor.execute(
+            """
+            UPDATE registrations
+               SET consult_started_at = NOW(), confirm_doctor_id = %s,
+                   status_changed_at = NOW()
+             WHERE id = %s
+            """,
+            (doctor_id, registration_id),
+        )
+    else:
+        cursor.execute(
+            """
+            UPDATE registrations
+               SET consult_started_at = COALESCE(consult_started_at, NOW()),
+                   confirm_doctor_id = COALESCE(confirm_doctor_id, %s),
+                   status_changed_at = NOW()
+             WHERE id = %s
+            """,
+            (doctor_id, registration_id),
+        )
+
+
+def start_consultation(registration_id, *, doctor_id, account_id=None):
     with transaction() as cursor:
-        # Effective registrations prevent a reassignment of their schedule.
-        # Read schedule ownership under the same lock order as cancellation.
-        cursor.execute("SELECT schedule_id FROM registrations WHERE id = %s", (registration_id,))
-        registration = cursor.fetchone()
-        if registration is None:
+        state, record = _record_context(cursor, registration_id, doctor_id)
+        if state["status"] != "checked_in":
+            raise InvalidTransition("NOT_CHECKED_IN", "该挂号尚未签到，不能接诊。")
+        if state["consult_started_at"] is not None:
+            raise InvalidTransition("ALREADY_IN_CONSULTATION", "该患者已进入接诊，不能重复开始。")
+        if state["confirm_doctor_id"] not in (None, doctor_id):
             raise RegistrationNotFound
-        schedule = lock_schedule(cursor, registration["schedule_id"])
-        if schedule["doctor_id"] != doctor_id:
-            raise RegistrationNotFound
-        eligible_doctor(cursor, doctor_id, check_department=False)
-        cursor.execute("SELECT status FROM registrations WHERE id = %s FOR UPDATE", (registration_id,))
-        status = cursor.fetchone()["status"]
-        cursor.execute("SELECT id FROM medical_records WHERE registration_id = %s FOR SHARE", (registration_id,))
-        if cursor.fetchone():
-            raise DuplicateMedicalRecord
-        if status != "booked":
+        cursor.execute(
+            """
+            UPDATE registrations
+               SET consult_started_at = NOW(), confirm_doctor_id = %s,
+                   status_changed_at = NOW(), status_changed_by = %s
+             WHERE id = %s AND consult_started_at IS NULL
+            """,
+            (doctor_id, account_id, registration_id),
+        )
+        if cursor.rowcount != 1:
+            raise InvalidTransition("ALREADY_IN_CONSULTATION", "另一位医生已开始接诊。")
+        return True
+
+
+def return_to_queue(registration_id, *, doctor_id, account_id=None):
+    """Give up an in-progress consultation before the record is confirmed."""
+    with transaction() as cursor:
+        state, record = _record_context(cursor, registration_id, doctor_id)
+        if state["status"] != "checked_in" or state["consult_started_at"] is None:
+            raise InvalidTransition("NOT_IN_CONSULTATION", "该患者不在接诊中，不能退回候诊。")
+        if record is not None and record["status"] == "confirmed":
             raise RegistrationClosed
         cursor.execute(
             """
-            INSERT INTO medical_records (diagnosis, prescription, registration_id, doctor_id)
-            VALUES (%s, %s, %s, %s)
+            UPDATE registrations
+               SET consult_started_at = NULL, confirm_doctor_id = NULL,
+                   status_changed_at = NOW(), status_changed_by = %s
+             WHERE id = %s AND confirm_doctor_id = %s AND status = 'checked_in'
             """,
-            (diagnosis, prescription, registration_id, doctor_id),
+            (account_id, registration_id, doctor_id),
+        )
+        if cursor.rowcount != 1:
+            raise RegistrationNotFound
+        return True
+
+
+def save_medical_record_draft(registration_id, diagnosis, prescription, *, doctor_id, account_id=None):
+    with transaction() as cursor:
+        state, record = _record_context(cursor, registration_id, doctor_id)
+        _ensure_open_for_doctors(state, doctor_id)
+        if record is not None and record["status"] == "confirmed":
+            raise RegistrationClosed
+        _start_consultation(cursor, registration_id, doctor_id, force=state["status"] == "booked")
+        if record is None:
+            cursor.execute(
+                """
+                INSERT INTO medical_records
+                    (diagnosis, prescription, registration_id, doctor_id, status, version)
+                VALUES (%s, %s, %s, %s, 'draft', 1)
+                """,
+                (diagnosis, prescription, registration_id, doctor_id),
+            )
+            return cursor.lastrowid
+        cursor.execute(
+            """
+            UPDATE medical_records
+               SET diagnosis = %s, prescription = %s, updated_at = NOW()
+             WHERE id = %s AND status = 'draft'
+            """,
+            (diagnosis, prescription, record["id"]),
+        )
+        return record["id"]
+
+
+def create_medical_record(registration_id, diagnosis, prescription, *, doctor_id, account_id=None):
+    """Legacy one-step entry: insert and confirm in the same transaction.
+
+    Kept for the existing smoke scripts and for a doctor entering a record directly
+    from a booked registration. The doctor workbench uses draft + confirm instead.
+    """
+    with transaction() as cursor:
+        state, record = _record_context(cursor, registration_id, doctor_id)
+        if record is not None:
+            raise DuplicateMedicalRecord
+        _ensure_open_for_doctors(state, doctor_id)
+        _start_consultation(cursor, registration_id, doctor_id, force=state["status"] == "booked")
+        cursor.execute(
+            """
+            INSERT INTO medical_records
+                (diagnosis, prescription, registration_id, doctor_id, status, version,
+                 confirmed_at, confirmed_by)
+            VALUES (%s, %s, %s, %s, 'confirmed', 1, NOW(), %s)
+            """,
+            (diagnosis, prescription, registration_id, doctor_id, account_id),
         )
         record_id = cursor.lastrowid
-        cursor.execute("UPDATE registrations SET status = 'completed' WHERE id = %s", (registration_id,))
+        cursor.execute(
+            """
+            UPDATE registrations
+               SET status = 'completed', status_changed_at = NOW(), status_changed_by = %s
+             WHERE id = %s
+            """,
+            (account_id, registration_id),
+        )
         return record_id
+
+
+def confirm_medical_record(registration_id, *, doctor_id, account_id=None):
+    """Confirm a draft and close the registration atomically; repeated calls are safe."""
+    with transaction() as cursor:
+        state, record = _record_context(cursor, registration_id, doctor_id)
+        _ensure_open_for_doctors(state, doctor_id)
+        if record is None:
+            raise ConsultationNotStarted("请先暂存病历草稿，再确认病历。")
+        if record["status"] == "confirmed":
+            return record["id"]
+        cursor.execute(
+            """
+            UPDATE medical_records
+               SET status = 'confirmed', version = 1, confirmed_at = NOW(),
+                   confirmed_by = %s, updated_at = NOW()
+             WHERE id = %s AND status = 'draft'
+            """,
+            (account_id, record["id"]),
+        )
+        if cursor.rowcount != 1:
+            raise RegistrationClosed
+        cursor.execute(
+            """
+            UPDATE registrations
+               SET status = 'completed', status_changed_at = NOW(), status_changed_by = %s
+             WHERE id = %s
+            """,
+            (account_id, registration_id),
+        )
+        return record["id"]
+
+
+def revise_medical_record(record_id, diagnosis, prescription, reason, *,
+                          doctor_id=None, account_id=None, is_admin=False):
+    """Keep the old confirmed text as an immutable snapshot and bump the version."""
+    reason = (reason or "").strip()
+    if not reason:
+        raise RevisionReasonRequired
+    reason = reason[:200]
+    with transaction() as cursor:
+        cursor.execute("SELECT * FROM medical_records WHERE id = %s FOR UPDATE", (record_id,))
+        record = cursor.fetchone()
+        if record is None:
+            raise RegistrationNotFound
+        if record["status"] != "confirmed":
+            raise RecordNotConfirmed
+        if is_admin:
+            if doctor_id is not None:
+                signing_doctor(cursor, doctor_id)
+        else:
+            if doctor_id is None or record["doctor_id"] != doctor_id:
+                raise RegistrationNotFound
+            signing_doctor(cursor, doctor_id)
+        cursor.execute(
+            """
+            INSERT INTO medical_record_revisions
+                (record_id, version, diagnosis, prescription, revised_by, reason)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            (record_id, record["version"], record["diagnosis"], record["prescription"], account_id, reason),
+        )
+        cursor.execute(
+            """
+            UPDATE medical_records
+               SET diagnosis = %s, prescription = %s, version = version + 1,
+                   revision_reason = %s, updated_at = NOW()
+             WHERE id = %s
+            """,
+            (diagnosis, prescription, reason, record_id),
+        )
+        return record["version"] + 1
+
+
+def list_record_revisions(record_id):
+    return fetch_all(
+        """
+        SELECT id, record_id, version, diagnosis, prescription, revised_by, revised_at, reason
+          FROM medical_record_revisions
+         WHERE record_id = %s
+         ORDER BY version DESC
+        """,
+        (record_id,),
+    )
 
 
 @click.command("init-db")

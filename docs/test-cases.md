@@ -107,3 +107,18 @@
 | 输入校验与错误提示（验收标准 2） | TC-REC-04 ~ 08、TC-REC-12 ~ 15 |
 | 挂号流程回归（不破坏他人模块） | TC-SYS-03、TC-SYS-04 |
 | 挂号到病历的交接（合同 2.5 的 registration_id） | TC-SYS-01、TC-SYS-05 |
+## 10. v2.0 医生工作台与病历生命周期（Q1–Q5）
+
+新增自动化用例见 [test_doctor_workbench.py](../tests/test_doctor_workbench.py)，接口与字段约定见 [doctor-workbench-contract.md](doctor-workbench-contract.md)。
+
+| 用例 | 优先级 | 场景 | 步骤 | 通过标准 |
+| --- | --- | --- | --- | --- |
+| TC-WB-01 | P1 | 候诊队列隔离 | 医生 1 登录打开 `/records`，库中同时有医生 1、医生 2 的已签到挂号 | 只显示本人排班患者，按 queue_no 升序 |
+| TC-WB-02 | P1 | 接诊并发 | 同一已签到挂号连续调用开始接诊两次 | 第一次成功，第二次 409，队列中保持一个接诊中标记 |
+| TC-WB-03 | P1 | 退回候诊 | 开始接诊后点击「退回候诊」 | status 仍为 checked_in，consult_started_at 与 confirm_doctor_id 清空 |
+| TC-WB-04 | P1 | 草稿与确认 | 暂存草稿 → 查询库 → 确认病历 | 草稿阶段挂号未完成；确认后病历 confirmed、挂号 completed，同事务 |
+| TC-WB-05 | P1 | 草稿隐私 | 患者查询接口读取仅有草稿的挂号 | 返回空，草稿对患者不可见 |
+| TC-WB-06 | P1 | 修订留痕 | 确认后填原因修订 | 版本递增，旧正文与原因写入 `medical_record_revisions`，患者看最新版 |
+| TC-WB-07 | P2 | 修订原因必填 | 空原因提交修订 | 拒绝，版本不变 |
+| TC-WB-08 | P1 | 签署权撤销 | 置 `can_sign_record=0` 后录入病历 | 403，库中无病历 |
+| TC-WB-09 | P1 | 跨医生越权 | 医生 1 访问医生 2 排班下的挂号病历页 | 404，无敏感字段泄露 |
