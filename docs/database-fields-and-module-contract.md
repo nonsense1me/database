@@ -33,14 +33,15 @@
 - `redeem_token(cursor, kind, credential, password)` 成功返回账号 ID，失败返回 `None`。窗口建档接管还需传入**服务端按身份证明校验得出的** `patient_id`，以及用户填写的 `username`。失败后正常提交事务保留错误次数，页面使用 `IDENTITY_ERROR`。绑定出现唯一冲突时回滚并返回同一提示。凭据按 UTC 计时，默认激活 24 小时、重置 15 分钟、连续输错 5 次作废。库中只存凭据各段的 SHA-256 摘要。
 - `change_password(cursor, account_id, current_password, new_password)` 与 `disable_account(cursor, account_id)` 返回布尔值。停用和完成重置或改密会更新 `session_version`。管理员在签发重置凭据时也可传 `invalidate_sessions=True`，使当时的会话立即失效。旧版浏览器会话需重新登录，旧账号密码哈希继续有效。
 - `write_audit(cursor, action, target_type, target_id, reason=…, details=…)` 从请求读取操作人，系统任务记为 `system`。原因与详情仅传业务编号、状态、计数和必要原因。凭据、证件号、手机号和病历正文不得写入审计。新增业务写操作请在原事务中记录。
-- `roles_required` 负责入口角色校验。业务查询与写入仍须按 `g.account["patient_id"]` 或 `g.account["doctor_id"]` 校验目标归属。账号状态、职工在岗状态、排班资格与病历签署权分别判断。未核验患者、离线激活及院内管理操作的页面入口由对应模块接入。
+- 业务入口与审计共用事务游标，并在写操作成功后记录一次。停诊使用 `schedule.suspend` 和排班 ID，详情记录取消笔数。解封使用 `patient.unfreeze` 和患者 ID。修订使用 `record.revise` 和病历 ID，详情记录新旧版本号。完整停诊、解封和病历修订操作原因由业务表保存，通用审计仅使用业务原因分类。
+- `roles_required` 负责入口角色校验。业务查询与写入仍须按 `g.account["patient_id"]` 或 `g.account["doctor_id"]` 校验目标归属。账号状态、职工在岗状态、排班资格与病历签署权分别判断。演示实例使用同一套角色登录与会话守卫。未核验患者、离线激活及院内管理操作的页面入口由对应模块接入。
 
 ### 状态、号源与病历
 
-- `hospital.settings.REGISTRATION_STATUSES` 定义核心六态。数据库预留 `pending_pay`。有效态去重包含 `booked`、`checked_in`、`in_consultation`、`completed` 和 `pending_pay`，与待诊列表或业务限号各自使用的状态区间独立。
+- `hospital.settings.REGISTRATION_STATUSES` 定义挂号展示状态。兼容工作台分支的 `missed`（已过号）历史记录，数据库另外预留 `pending_pay`。有效态去重包含 `booked`、`checked_in`、`in_consultation`、`completed`、`missed` 和 `pending_pay`，与待诊列表和业务限号的状态区间独立。签到和接诊时间统一使用 `checked_in_at`、`consult_started_at`，原预览版字段通过改名保留。核销码最多 12 个 ASCII 字符，同一排班内唯一。
 - 并发挂号、退号和签到，沿用先锁排班、再修改对应挂号的顺序。新增跨排班患者限号操作需要在同一事务串行化该患者的预约请求。候诊号与核销码在同一排班内唯一，预约编号全局唯一。历史预约编号回填为 `LEGACY-<挂号 ID>`，历史记录的核销码、签到与接诊时刻留空。
-- `schedules.total_slots = remaining_slots + 未释放的占用笔数`。迁移时旧版取消默认已返号。此后只有实际返号的事务才设置 `registrations.slot_released = TRUE`，停诊取消和爽约仍保留占用。存量 `FULL`、原日期和主键保留，缺失的时段起止和放号时间保持空值，具体默认映射由排班和预约模块统一后填写。
-- `medical_records.record_status` 区分草稿与已确认。旧病历保留为 `confirmed`、版本号 1，未知的确认人、确认时间不回填。患者查询同时校验已完成挂号、本人归属及已确认病历。修订快照使用 `medical_record_revisions`。
+- `schedules.total_slots = remaining_slots + 未释放的占用笔数`。旧主线的普通取消按已返号回填，分支上已有停诊取消或未到诊标识的记录继续占用号源。此后只有实际返号的事务才设置 `registrations.slot_released = TRUE`。存量 `FULL`、原日期和主键保留，缺失的时段起止和放号时间保持空值，具体默认映射由排班和预约模块统一后填写。
+- 病历字段按医生工作台契约统一为 `medical_records.status`、`version` 和 `medical_record_revisions.record_id`、`version`。原预览版对应列原地改名，保留已有状态、版本、修订原因和快照。没有历史版本信息的旧病历为 `confirmed` 第 1 版，未知确认人和确认时间保持空值。患者查询同时校验已完成挂号、本人归属及已确认病历。
 - 所有业务参数从 `hospital.settings.rule(key)` 读取。可用 JSON 环境变量 `FLASK_HOSPITAL_RULES` 单独覆盖演示配置。当前默认爽约宽限期 30 分钟，退号配置采用开诊前小时数表达；演示值和规则边界由联调确认。
 
 ### 迁移验收
@@ -54,3 +55,10 @@
 - 全量 pytest 106 项通过。挂号、病历、科室与医生三个 HTTP 冒烟脚本通过。验证了激活码并发仅消费一次、重发和超限作废、重置及离职后旧会话失效、患者归属与敏感信息保护，以及退号和病历确认审计。
 - 共享库的实际备份对账及新增页面上的 A1/A9 联调仍待进行。停诊、解封和病历修订调用现有审计接口后，随对应模块验收留痕。
 - 同步远端 `6fffcc4` 后，患者模块统一使用 `phone_number` 和 `verification_status`。线上开户在原事务中写入公共账号审计，窗口核验成功同事务留痕。组合版本 110 项 pytest 全部通过。对远端旧版和本地整改预览版的独立样库分别迁移两次，已验证联系方式和待核验状态保留。
+
+### 12 月 11 日复验记录
+
+- **H5 / A10 副本演练**。在独立 MySQL 8.0.46 实例，分别用原主线 `6fffcc4`、整改预览版 `dff949b` 和医生工作台分支 `a064f3a` 的结构建立模拟旧库。每套执行一次逻辑备份，恢复到两个独立副本。其中一个连续执行两次 `init-db`，另一个验证原备份能恢复。
+- **四项对账**。三套数据库连续两次均为零孤儿账号、八张核心表行数一致、挂号状态分布一致、零号源差异。主线和预览版各保留 1 笔 `booked`、1 笔 `completed`、1 笔 `cancelled`，医生工作台库另保留 1 笔停诊取消和 1 笔 `missed`。三套的管理员、医生和患者均能用旧密码登录。原联系方式、待核验状态、历史退号快照、病历版本和修订快照均通过核对。
+- **H6 / A1 与 A9 主线回归**。112 项主测试通过，另有 52 项科室、医生测试和 4 个子测试通过。科室与医生维护、挂号退号、病历三个 HTTP 冒烟脚本均通过。覆盖凭据过期、并发消费一次、停用后的两个浏览器会话失效、四角色与对象归属、证件和手机号脱敏、未确认病历查询，以及开户、退号、病历确认的审计操作人与脱敏内容。
+- **团队联调待验**。将共享库实际备份恢复到隔离环境后，按同一流程复核 A10。医生开通页面和停诊、解封、病历修订入口上线后，在同一候选版本复核 A1/A9 对应页面与通用审计记录。

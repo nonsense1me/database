@@ -10,6 +10,7 @@ REGISTRATION_STATUSES = {
     "completed": "已就诊",
     "cancelled": "已取消",
     "no_show": "未到诊",
+    "missed": "已过号",
 }
 DEFAULTS = {
     "booking.advance_days": 7,

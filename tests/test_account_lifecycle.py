@@ -31,7 +31,7 @@ def test_activation_is_one_time_and_disable_revokes_existing_session(app, seed):
         account_id = insert_account(cursor, "pending-doctor", None, "doctor", staff_id=3)
         credential = issue_token(cursor, "activate", account_id=account_id)
 
-    browser = app.test_client()
+    browser, second_browser = app.test_client(), app.test_client()
     assert login(browser, "doctor", "pending-doctor", NEW_PASSWORD).status_code == 401
     assert scalar(seed, "SELECT password_hash FROM sys_accounts WHERE id = %s", (account_id,)) is None
     token = row(seed, "SELECT LENGTH(digest) AS hash_len, TIMESTAMPDIFF(HOUR, UTC_TIMESTAMP(6), expires_at) AS hours "
@@ -44,9 +44,12 @@ def test_activation_is_one_time_and_disable_revokes_existing_session(app, seed):
         ))
     assert results.count(account_id) == results.count(None) == 1
     assert login(browser, "doctor", "pending-doctor", NEW_PASSWORD).status_code == 303
+    assert login(second_browser, "doctor", "pending-doctor", NEW_PASSWORD).status_code == 303
     assert browser.get("/records").status_code == 200
     assert auth_transaction(app, disable_account, account_id)
     assert browser.get("/records").status_code == 303
+    assert second_browser.get("/records").location == "/login"
+    assert login(second_browser, "doctor", "pending-doctor", NEW_PASSWORD).status_code == 401
     with browser.session_transaction() as cookie:
         assert "account_id" not in cookie
     assert scalar(seed, "SELECT COUNT(*) FROM audit_logs WHERE target_id = %s AND action = 'account.disable'",
@@ -140,3 +143,47 @@ def test_patient_queries_only_return_masked_identity_and_phone(app, seed):
         assert absent["masked_phone"] is None
         assert db.get_patient(1)["masked_identity_number"] == "**************0001"
         assert "identity_number" not in patient and "phone_number" not in patient
+
+
+def test_browser_audit_tracks_account_open_cancellation_and_record_confirmation(
+        app, client, doctor_client, seed):
+    client.get("/patients/1/account")
+    password = "only-for-audit-regression"
+    assert client.post("/patients/1/account", data={
+        "username": "audit-patient", "password": password, "password_confirmation": password,
+        "csrf_token": csrf_token(client),
+    }).status_code == 303
+    cancelled = book(seed, patient_id=1)
+    client.get("/registrations")
+    assert client.post(f"/registrations/{cancelled}/cancel", data={
+        "csrf_token": csrf_token(client),
+    }).status_code == 303
+    own_record = book(seed, patient_id=2)
+    doctor_client.get(record_url(own_record))
+    assert doctor_client.post(record_url(own_record), data={
+        "csrf_token": csrf_token(doctor_client), "diagnosis": "audit-private-diagnosis", "prescription": "audit-private-prescription",
+    }).status_code == 303
+    with app.app_context():
+        events = db.fetch_all("SELECT actor_role, action, reason, details FROM audit_logs ORDER BY id")
+    assert [(event["actor_role"], event["action"]) for event in events] == [
+        ("registrar", "account.open"), ("registrar", "registration.cancel"), ("doctor", "record.confirm"),
+    ]
+    logged = str(events)
+    for private in (password, "audit-patient", "audit-private-diagnosis", "audit-private-prescription", "DEMO00000000000001"):
+        assert private not in logged
+
+
+def test_patient_cannot_read_draft_even_if_appointment_is_completed(app, seed):
+    auth_transaction(app, insert_account, "draft-reader", TEST_PASSWORD, "patient", patient_id=1)
+    registration = book(seed, patient_id=1, status="completed")
+    execute(seed, """
+        INSERT INTO medical_records (registration_id, status, diagnosis, prescription)
+        VALUES (%s, 'draft', '未确认诊断', '未确认处方')
+    """, (registration,))
+    execute(seed, "UPDATE patients SET phone_number = '13812345678' WHERE id = 1")
+    browser = app.test_client()
+    assert login(browser, "patient", "draft-reader").status_code == 303
+    draft = browser.get(f"/patient/registrations/{registration}/record")
+    missing = browser.get("/patient/registrations/4294967295/record")
+    assert draft.status_code == missing.status_code == 404
+    assert draft.text == missing.text

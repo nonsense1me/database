@@ -413,7 +413,7 @@ def get_medical_record(registration_id, *, confirmed_only=False):
         FROM medical_records AS m
         LEFT JOIN doctors AS d ON d.id = m.doctor_id
         LEFT JOIN staff AS st ON st.id = d.staff_id
-        WHERE m.registration_id = %s AND (NOT %s OR m.record_status = 'confirmed')
+        WHERE m.registration_id = %s AND (NOT %s OR m.status = 'confirmed')
         """,
         (registration_id, confirmed_only),
     )

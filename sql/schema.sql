@@ -69,16 +69,16 @@ CREATE TABLE IF NOT EXISTS patients (
 CREATE TABLE IF NOT EXISTS registrations (
     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     registered_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    status ENUM('booked', 'completed', 'cancelled', 'checked_in', 'in_consultation', 'no_show', 'pending_pay')
+    status ENUM('booked', 'completed', 'cancelled', 'checked_in', 'in_consultation', 'no_show', 'pending_pay', 'missed')
         NOT NULL DEFAULT 'booked',
     booking_no VARCHAR(40) CHARACTER SET ascii COLLATE ascii_bin,
-    checkin_code CHAR(6) CHARACTER SET ascii COLLATE ascii_bin,
+    checkin_code CHAR(12) CHARACTER SET ascii COLLATE ascii_bin,
     booking_type ENUM('advance', 'same_day'),
     queue_no INT UNSIGNED,
     is_missed_call BOOLEAN NOT NULL DEFAULT FALSE,
     missed_call_count INT UNSIGNED NOT NULL DEFAULT 0,
-    checkin_time DATETIME,
-    consult_start_at DATETIME,
+    checked_in_at DATETIME,
+    consult_started_at DATETIME,
     completed_at DATETIME,
     cancel_reason VARCHAR(255),
     cancelled_at DATETIME,
@@ -93,7 +93,7 @@ CREATE TABLE IF NOT EXISTS registrations (
     patient_id INT UNSIGNED NOT NULL,
     schedule_id INT UNSIGNED NOT NULL,
     active_booking_flag TINYINT GENERATED ALWAYS AS (
-        CASE WHEN status IN ('booked', 'checked_in', 'in_consultation', 'completed', 'pending_pay') THEN 1 END
+        CASE WHEN status IN ('booked', 'checked_in', 'in_consultation', 'completed', 'pending_pay', 'missed') THEN 1 END
     ) VIRTUAL,
     CONSTRAINT uq_registrations_effective UNIQUE (schedule_id, patient_id, active_booking_flag),
     CONSTRAINT uq_registrations_booking_no UNIQUE (booking_no),
@@ -113,10 +113,13 @@ CREATE TABLE IF NOT EXISTS medical_records (
     registration_id INT UNSIGNED NOT NULL,
     doctor_id INT UNSIGNED,
     chief_complaint TEXT,
-    record_status ENUM('draft', 'confirmed') NOT NULL DEFAULT 'confirmed',
+    status ENUM('draft', 'confirmed') NOT NULL DEFAULT 'confirmed',
     confirmed_by INT UNSIGNED,
     confirmed_at DATETIME,
-    version_no INT UNSIGNED NOT NULL DEFAULT 1,
+    version INT UNSIGNED NOT NULL DEFAULT 1,
+    revision_reason VARCHAR(200),
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     CONSTRAINT uq_medical_records_registration UNIQUE (registration_id),
     CONSTRAINT fk_medical_records_registration FOREIGN KEY (registration_id) REFERENCES registrations (id),
     CONSTRAINT fk_medical_records_doctor FOREIGN KEY (doctor_id) REFERENCES doctors (id)
@@ -190,16 +193,16 @@ CREATE TABLE IF NOT EXISTS registration_events (
 
 CREATE TABLE IF NOT EXISTS medical_record_revisions (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    medical_record_id INT UNSIGNED NOT NULL,
-    version_no INT UNSIGNED NOT NULL,
+    record_id INT UNSIGNED NOT NULL,
+    version INT UNSIGNED NOT NULL,
     diagnosis TEXT NOT NULL,
     prescription TEXT NOT NULL,
     chief_complaint TEXT,
-    revised_by INT UNSIGNED NOT NULL,
+    revised_by INT UNSIGNED,
     revised_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     reason VARCHAR(255) NOT NULL,
-    CONSTRAINT fk_revisions_record FOREIGN KEY (medical_record_id) REFERENCES medical_records (id),
-    CONSTRAINT uq_record_revision UNIQUE (medical_record_id, version_no)
+    CONSTRAINT fk_revisions_record FOREIGN KEY (record_id) REFERENCES medical_records (id),
+    CONSTRAINT uq_record_revision UNIQUE (record_id, version)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS patient_notifications (

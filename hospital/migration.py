@@ -159,13 +159,13 @@ WORKFLOW_COLUMNS = {
     },
     "registrations": {
         "booking_no": "VARCHAR(40) CHARACTER SET ascii COLLATE ascii_bin",
-        "checkin_code": "CHAR(6) CHARACTER SET ascii COLLATE ascii_bin",
+        "checkin_code": "CHAR(12) CHARACTER SET ascii COLLATE ascii_bin",
         "booking_type": "ENUM('advance','same_day')",
         "queue_no": "INT UNSIGNED",
         "is_missed_call": "BOOLEAN NOT NULL DEFAULT FALSE",
         "missed_call_count": "INT UNSIGNED NOT NULL DEFAULT 0",
-        "checkin_time": "DATETIME",
-        "consult_start_at": "DATETIME",
+        "checked_in_at": "DATETIME",
+        "consult_started_at": "DATETIME",
         "completed_at": "DATETIME",
         "cancel_reason": "VARCHAR(255)",
         "cancelled_at": "DATETIME",
@@ -175,27 +175,46 @@ WORKFLOW_COLUMNS = {
     },
     "medical_records": {
         "chief_complaint": "TEXT",
-        "record_status": "ENUM('draft','confirmed') NOT NULL DEFAULT 'confirmed'",
+        "status": "ENUM('draft','confirmed') NOT NULL DEFAULT 'confirmed'",
         "confirmed_by": "INT UNSIGNED",
         "confirmed_at": "DATETIME",
-        "version_no": "INT UNSIGNED NOT NULL DEFAULT 1",
+        "version": "INT UNSIGNED NOT NULL DEFAULT 1",
+        "revision_reason": "VARCHAR(200)",
+        "created_at": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP",
+        "updated_at": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP",
+    },
+    "medical_record_revisions": {
+        "chief_complaint": "TEXT",
     },
 }
 
 
+WORKFLOW_COLUMN_RENAMES = (
+    ("patients", "phone", "phone_number"),
+    ("patients", "verify_status", "verification_status"),
+    ("registrations", "consult_start_at", "consult_started_at"),
+    ("registrations", "checkin_time", "checked_in_at"),
+    ("medical_records", "record_status", "status"),
+    ("medical_records", "version_no", "version"),
+    ("medical_record_revisions", "medical_record_id", "record_id"),
+    ("medical_record_revisions", "version_no", "version"),
+)
+REGISTRATION_STATUS_COLUMN = "enum('booked','completed','cancelled','checked_in','in_consultation','no_show','pending_pay','missed')"
+
+
 def upgrade_workflow_schema(cursor):
     cursor.execute("""
-        SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE
+        SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, GENERATION_EXPRESSION
         FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()
     """)
     existing = {
-        (table, name): (column_type, nullable == "YES")
-        for table, name, column_type, nullable in cursor.fetchall()
+        (table, name): (column_type, nullable == "YES", generation_expression)
+        for table, name, column_type, nullable, generation_expression in cursor.fetchall()
     }
-    for previous, canonical in (("phone", "phone_number"), ("verify_status", "verification_status")):
-        old_key, new_key = ("patients", previous), ("patients", canonical)
+    for table, previous, canonical in WORKFLOW_COLUMN_RENAMES:
+        old_key, new_key = (table, previous), (table, canonical)
         if old_key in existing and new_key not in existing:
-            cursor.execute(f"ALTER TABLE patients RENAME COLUMN {previous} TO {canonical}")
+            cursor.execute(f"ALTER TABLE {table} RENAME COLUMN {previous} TO {canonical}")
             existing[new_key] = existing.pop(old_key)
     for table, columns in WORKFLOW_COLUMNS.items():
         additions = [
@@ -208,18 +227,24 @@ def upgrade_workflow_schema(cursor):
 
     if not existing["sys_accounts", "password_hash"][1]:
         cursor.execute("ALTER TABLE sys_accounts MODIFY password_hash VARCHAR(255)")
-    if "no_show" not in existing["registrations", "status"][0]:
-        cursor.execute("""
+    if not existing["medical_record_revisions", "revised_by"][1]:
+        cursor.execute("ALTER TABLE medical_record_revisions MODIFY revised_by INT UNSIGNED")
+    if existing.get(("registrations", "checkin_code"), ("char(12)", True))[0] == "char(6)":
+        cursor.execute("ALTER TABLE registrations MODIFY checkin_code CHAR(12) CHARACTER SET ascii COLLATE ascii_bin")
+
+    if existing["registrations", "status"][0] != REGISTRATION_STATUS_COLUMN:
+        cursor.execute(f"""
             ALTER TABLE registrations MODIFY status
-                ENUM('booked','completed','cancelled','checked_in','in_consultation','no_show','pending_pay')
-                NOT NULL DEFAULT 'booked'
+                {REGISTRATION_STATUS_COLUMN} NOT NULL DEFAULT 'booked'
         """)
-    if ("registrations", "active_booking_flag") not in existing:
-        cursor.execute("""
+    active_flag = existing.get(("registrations", "active_booking_flag"))
+    if active_flag is None or "'missed'" not in active_flag[2]:
+        old_column = "active_booking_flag" if active_flag else "effective_patient_id"
+        cursor.execute(f"""
             ALTER TABLE registrations
-                DROP INDEX uq_registrations_effective, DROP COLUMN effective_patient_id,
+                DROP INDEX uq_registrations_effective, DROP COLUMN {old_column},
                 ADD COLUMN active_booking_flag TINYINT GENERATED ALWAYS AS (
-                    CASE WHEN status IN ('booked','checked_in','in_consultation','completed','pending_pay') THEN 1 END
+                    CASE WHEN status IN ('booked','checked_in','in_consultation','completed','pending_pay','missed') THEN 1 END
                 ) VIRTUAL,
                 ADD UNIQUE KEY uq_registrations_effective (schedule_id, patient_id, active_booking_flag)
         """)
@@ -227,7 +252,10 @@ def upgrade_workflow_schema(cursor):
     # Legacy cancellations always returned their slot. No-show and newer
     # cancellations retain a slot unless their actual transaction released it.
     if existing.get(("registrations", "slot_released"), ("", True))[1]:
-        cursor.execute("UPDATE registrations SET slot_released = (status = 'cancelled') WHERE slot_released IS NULL")
+        released = "status = 'cancelled'"
+        if ("registrations", "cancelled_by_reason") in existing:
+            released += " AND COALESCE(cancelled_by_reason, 'user') NOT IN ('suspended', 'no_show')"
+        cursor.execute(f"UPDATE registrations SET slot_released = ({released}) WHERE slot_released IS NULL")
         cursor.execute("ALTER TABLE registrations MODIFY slot_released BOOLEAN NOT NULL DEFAULT FALSE")
     if existing.get(("schedules", "total_slots"), ("", True))[1]:
         cursor.execute("""
