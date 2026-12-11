@@ -2,7 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from helpers import TEST_PASSWORD, book, csrf_token, execute, record_url, row, scalar
+from helpers import TEST_PASSWORD, book, csrf_token, execute, issue_patient_code, record_url, redeem_patient_code, row, scalar
 
 from hospital import db
 from hospital.account_lifecycle import (
@@ -212,16 +212,13 @@ def test_patient_queries_only_return_masked_identity_and_phone(app, seed):
 
 def test_browser_audit_tracks_account_open_cancellation_and_record_confirmation(
         app, client, doctor_client, seed):
-    client.get("/patients/1/account")
     password = "only-for-audit-regression"
-    assert client.post("/patients/1/account", data={
-        "username": "audit-patient", "password": password, "password_confirmation": password,
-        "csrf_token": csrf_token(client),
-    }).status_code == 303
+    code = issue_patient_code(client, 1)
+    assert redeem_patient_code(app.test_client(), code, username="audit-patient", password=password).status_code == 303
     cancelled = book(seed, patient_id=1)
     client.get("/registrations")
     assert client.post(f"/registrations/{cancelled}/cancel", data={
-        "csrf_token": csrf_token(client),
+        "csrf_token": csrf_token(client), "reason": "验收退号",
     }).status_code == 303
     own_record = book(seed, patient_id=2)
     doctor_client.get(record_url(own_record))
@@ -231,10 +228,14 @@ def test_browser_audit_tracks_account_open_cancellation_and_record_confirmation(
     with app.app_context():
         events = db.fetch_all("SELECT actor_role, action, reason, details FROM audit_logs ORDER BY id")
     assert [(event["actor_role"], event["action"]) for event in events] == [
-        ("registrar", "account.open"), ("registrar", "registration.cancel"), ("doctor", "record.confirm"),
+        ("registrar", "token.issue.activate"), ("registrar", "patient.verify"),
+        ("system", "account.open"), ("patient", "token.redeem.activate"),
+        ("registrar", "registration.cancel"), ("doctor", "record.confirm"),
     ]
     logged = str(events)
-    for private in (password, "audit-patient", "audit-private-diagnosis", "audit-private-prescription", "DEMO00000000000001"):
+    for private in (
+        code, password, "audit-patient", "audit-private-diagnosis", "audit-private-prescription", "DEMO00000000000001",
+    ):
         assert private not in logged
 
 

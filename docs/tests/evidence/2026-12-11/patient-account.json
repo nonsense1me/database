@@ -1,0 +1,17 @@
+{
+  "date": "2026-12-11",
+  "environment": "isolated MySQL and local HTTP with synthetic data",
+  "A2": {
+    "online_before_verification_second_booking": 409,
+    "after_window_verification_booking": 303,
+    "legacy_account_activation": 303,
+    "legacy_patient_id_preserved": true
+  },
+  "A9": {
+    "own_record": 200,
+    "other_record": 404,
+    "issued_code_response_no_store": true,
+    "phone_not_disclosed": true,
+    "old_session_revoked_on_reset": true
+  }
+}

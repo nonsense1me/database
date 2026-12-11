@@ -134,6 +134,8 @@ def redeem_token(cursor, kind, credential, password, *, patient_id=None, usernam
     account_id = owner["account_id"]
     # Lock the owner before touching the token, matching the issuance order.
     if account_id is not None:
+        if patient_id is not None:
+            return None
         account = lock_account(cursor, account_id)
         if not account or account["account_status"] != ("pending_activation" if kind == "activate" else "active"):
             return None

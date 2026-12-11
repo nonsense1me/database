@@ -5,7 +5,7 @@
     <div class="page-heading">
         <a href="{{ url_for('auth.login', role='patient') }}">返回患者登录</a>
         <h1>患者首次开户</h1>
-        <p>已有患者档案时，请到挂号窗口核验并开通账号，以便保留原档案和就诊记录。</p>
+        <p>已有患者档案时，请到挂号窗口核验。领取激活码后，可<a href="{{ url_for('patient_onboarding.activate') }}">凭激活码开通</a>并保留原档案和就诊记录。</p>
     </div>
     <section class="panel booking-panel">
         {% if error %}<p class="notice notice-error" role="alert">{{ error }}</p>{% endif %}

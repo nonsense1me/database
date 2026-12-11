@@ -1,15 +1,16 @@
 import re
 
 import mysql.connector
-from flask import Blueprint, current_app, flash, g, make_response, redirect, render_template, request, url_for
+from flask import Blueprint, current_app, flash, g, make_response, redirect, render_template, request, session, url_for
 from mysql.connector import IntegrityError, errorcode
 from werkzeug.security import generate_password_hash
 
 from . import db
-from .account_lifecycle import insert_account_hash
+from .account_lifecycle import IDENTITY_ERROR, insert_account_hash, issue_token, redeem_token
 from .audit import write_audit
-from .auth import ROLE_HOME, credentials_error, insert_account, roles_required
-from .forms import booking_context, csrf_token, require_csrf
+from .auth import ROLE_HOME, credentials_error, roles_required
+from .forms import booking_context, csrf_token, read_id, require_csrf
+from .settings import rule
 
 
 patients_blueprint = Blueprint("patients", __name__, url_prefix="/patients")
@@ -29,6 +30,7 @@ MISSING_DELETE_GRANT = (
     "数据库账号缺少删除患者的权限。请联系管理员重新运行数据库初始化授权任务。"
 )
 SIGNUP_RESULT = "开户申请已提交。请尝试使用刚填写的账号登录；如无法登录，可携带证件到挂号窗口核验。"
+INVALID_CREDENTIAL = "凭据无法使用，请核对输入，或到挂号窗口重新领取。"
 
 
 @patient_admin.get("/frozen")
@@ -89,6 +91,40 @@ def patient_credentials_from_form():
 def render_signup(*, name="", username="", error=None, status=200):
     response = make_response(
         render_template("patient_signup.html", name=name, username=username, error=error), status,
+    )
+    response.cache_control.no_store = True
+    return response
+
+
+@patient_onboarding.route("/activate", methods=["GET", "POST"])
+def activate():
+    error = None
+    status = 200
+    if request.method == "POST":
+        require_csrf(EXPIRED_FORM)
+        username, password, error = patient_credentials_from_form()
+        patient_id = read_id(request.form, "patient_id")
+        if not error and patient_id is None:
+            error = INVALID_CREDENTIAL
+        if not error:
+            try:
+                with db.transaction() as cursor:
+                    account_id = redeem_token(
+                        cursor, "activate", request.form.get("credential", "").strip(),
+                        password, patient_id=patient_id, username=username,
+                    )
+            except IntegrityError as conflict:
+                if conflict.errno != errorcode.ER_DUP_ENTRY:
+                    raise
+                account_id = None
+            if account_id is not None:
+                session.clear()
+                flash("患者账号已开通，请登录。")
+                return redirect(url_for("auth.login", role="patient"), code=303)
+            error = INVALID_CREDENTIAL
+        status = 400
+    response = make_response(
+        render_template("account_credential.html", kind="activate", patient_archive=True, error=error), status,
     )
     response.cache_control.no_store = True
     return response
@@ -183,14 +219,17 @@ def create():
     require_csrf(EXPIRED_FORM)
     booking = booking_context(request.form)
     name, identity_number, error = patient_form_values(identity_required=True)
+    phone_number = request.form.get("phone_number", "").strip()
+    if not error and phone_number and not PHONE_FORMAT.fullmatch(phone_number):
+        error = "请填写 7 至 15 位联系电话，可在开头加 + 和国际区号。"
     if error:
         return render_creation(booking, name=name, error=error), 400
 
     try:
         with db.get_db().cursor() as cursor:
             cursor.execute(
-                "INSERT INTO patients (name, identity_number) VALUES (%s, %s)",
-                (name, identity_number),
+                "INSERT INTO patients (name, identity_number, phone_number) VALUES (%s, %s, %s)",
+                (name, identity_number, phone_number or None),
             )
             patient_id = cursor.lastrowid
     except IntegrityError as error:
@@ -249,34 +288,77 @@ def verify(patient_id):
 
 @patients_blueprint.route(PATIENT_PATH + "/account", methods=["GET", "POST"])
 def create_account(patient_id):
+    return issue_credential(patient_id, "activate")
+
+
+@patients_blueprint.route(PATIENT_PATH + "/password-reset", methods=["GET", "POST"])
+def issue_password_reset(patient_id):
+    return issue_credential(patient_id, "reset")
+
+
+def issue_credential(patient_id, kind):
     if request.method == "POST":
         require_csrf(EXPIRED_FORM)
     patient = db.get_patient(patient_id)
     if patient is None:
         return render_directory(error=PATIENT_NOT_FOUND), 404
-    if patient["has_account"]:
-        return render_account(patient, error="该患者已有登录账号。"), 409
+    if bool(patient["has_account"]) != (kind == "reset"):
+        error = "该患者已有登录账号，请走密码重置。" if kind == "activate" else "请先为患者签发激活码。"
+        return render_account(patient, kind, error=error, status=409)
     if request.method != "POST":
-        return render_account(patient)
+        return render_account(patient, kind)
 
-    username, password, error = patient_credentials_from_form()
-    if error:
-        return render_account(patient, username=username, error=error), 400
-    try:
-        insert_account(username, password, "patient", patient_id=patient_id)
-    except IntegrityError as error:
-        if error.errno == errorcode.ER_DUP_ENTRY:
-            return render_account(patient, username=username, error="用户名已存在或该患者已有账号。"), 409
-        if error.errno in (errorcode.ER_NO_REFERENCED_ROW, errorcode.ER_NO_REFERENCED_ROW_2):
-            return render_directory(error=PATIENT_NOT_FOUND), 404
-        raise
-
-    flash(f"已为患者 {patient['name']} 开通登录账号。")
-    return redirect(url_for("patients.directory", q=patient["name"]), code=303)
+    identity_number = request.form.get("identity_number", "").strip().upper()
+    phone_number = request.form.get("phone_number", "").strip()
+    if not IDENTITY_FORMAT.fullmatch(identity_number) or not PHONE_FORMAT.fullmatch(phone_number):
+        return render_account(patient, kind, error="请填写核验所需的证件号和联系电话。", status=400)
+    code = issue_verified_credential(patient_id, kind, identity_number, phone_number)
+    if code is None:
+        return render_account(patient, kind, error=IDENTITY_ERROR, status=409)
+    return render_account(db.get_patient(patient_id), kind, code=code)
 
 
-def render_account(patient, *, username="", error=None):
-    return render_template("patient_account.html", patient=patient, username=username, error=error)
+def issue_verified_credential(patient_id, kind, identity_number, phone_number):
+    with db.transaction() as cursor:
+        cursor.execute(
+            """
+            SELECT phone_number, verification_status FROM patients
+            WHERE id = %s AND identity_number = %s
+              AND (phone_number IS NULL OR phone_number = %s)
+            FOR UPDATE
+            """,
+            (patient_id, identity_number, phone_number),
+        )
+        patient = cursor.fetchone()
+        if patient is None:
+            return None
+        cursor.execute("SELECT id FROM sys_accounts WHERE patient_id = %s FOR UPDATE", (patient_id,))
+        account = cursor.fetchone()
+        if kind == "activate":
+            if account is not None or patient["verification_status"] != "verified":
+                return None
+            credential = issue_token(cursor, kind, patient_id=patient_id)
+        else:
+            if account is None:
+                return None
+            credential = issue_token(cursor, kind, account_id=account["id"])
+        if credential and (patient["phone_number"] is None or patient["verification_status"] == "online_unverified"):
+            cursor.execute(
+                "UPDATE patients SET phone_number = %s, verification_status = 'verified' WHERE id = %s",
+                (phone_number, patient_id),
+            )
+            write_audit(cursor, "patient.verify", "patient", patient_id)
+        return credential
+
+
+def render_account(patient, kind, *, code=None, error=None, status=200):
+    expires = f"{rule('token.activate_ttl_hours')} 小时" if kind == "activate" else f"{rule('token.reset_ttl_mins')} 分钟"
+    response = make_response(
+        render_template("patient_account.html", patient=patient, kind=kind, code=code, expires=expires, error=error),
+        status,
+    )
+    response.cache_control.no_store = True
+    return response
 
 
 @patients_blueprint.post(PATIENT_PATH + "/delete")
