@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-11T15:05:52",
+  "generated_at": "2026-12-11T15:24:28",
   "cases": {
     "a5_schedule_locked": {
       "ok": false,
@@ -46,8 +46,8 @@
     "a8_unfreeze": {
       "ok": true,
       "result": {
-        "patient_id": 224,
-        "unfrozen_at": "2026-12-11 15:05:52"
+        "patient_id": 243,
+        "unfrozen_at": "2026-12-11 15:24:28"
       },
       "passed": true
     },

@@ -1,16 +1,16 @@
 {
-  "generated_at": "2026-12-11T15:05:50",
+  "generated_at": "2026-12-11T15:24:26",
   "cases": {
     "A3": {
       "title": "并发抢最后一个号",
       "attempts": [
         {
-          "ok": true,
-          "id": 235
-        },
-        {
           "ok": false,
           "error": "ScheduleUnavailable"
+        },
+        {
+          "ok": true,
+          "id": 255
         }
       ],
       "success_count": 1,
@@ -22,11 +22,11 @@
       "title": "并发退号只返还一次号源",
       "attempts": [
         {
-          "ok": false,
-          "error": "RegistrationClosed"
+          "ok": true
         },
         {
-          "ok": true
+          "ok": false,
+          "error": "RegistrationClosed"
         }
       ],
       "success_count": 1,
@@ -40,21 +40,21 @@
       "attempts": [
         {
           "ok": true,
-          "queue_no": 1,
+          "queue_no": 2,
           "already_checked_in": true
         },
         {
           "ok": true,
-          "queue_no": 1,
+          "queue_no": 2,
           "already_checked_in": false
         }
       ],
       "queue_numbers": [
-        1
+        2
       ],
       "final": {
         "status": "checked_in",
-        "queue_no": 1
+        "queue_no": 2
       },
       "rows_with_queue_no": 1,
       "passed": true
