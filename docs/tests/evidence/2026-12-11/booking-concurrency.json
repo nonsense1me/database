@@ -1,0 +1,70 @@
+{
+  "generated_at": "2026-12-11T15:05:50",
+  "cases": {
+    "A3": {
+      "title": "并发抢最后一个号",
+      "attempts": [
+        {
+          "ok": true,
+          "id": 235
+        },
+        {
+          "ok": false,
+          "error": "ScheduleUnavailable"
+        }
+      ],
+      "success_count": 1,
+      "remaining_slots": 0,
+      "active_registrations": 1,
+      "passed": true
+    },
+    "A4": {
+      "title": "并发退号只返还一次号源",
+      "attempts": [
+        {
+          "ok": false,
+          "error": "RegistrationClosed"
+        },
+        {
+          "ok": true
+        }
+      ],
+      "success_count": 1,
+      "slots_before": 4,
+      "slots_after": 5,
+      "status": "cancelled",
+      "passed": true
+    },
+    "A6": {
+      "title": "并发签到只发一个候诊号",
+      "attempts": [
+        {
+          "ok": true,
+          "queue_no": 1,
+          "already_checked_in": true
+        },
+        {
+          "ok": true,
+          "queue_no": 1,
+          "already_checked_in": false
+        }
+      ],
+      "queue_numbers": [
+        1
+      ],
+      "final": {
+        "status": "checked_in",
+        "queue_no": 1
+      },
+      "rows_with_queue_no": 1,
+      "passed": true
+    },
+    "A8": {
+      "title": "未到诊结算幂等",
+      "first_run_settled": 3,
+      "second_run_settled": 0,
+      "passed": true
+    }
+  },
+  "passed": true
+}
