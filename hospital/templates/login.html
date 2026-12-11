@@ -22,6 +22,7 @@
             <label>密码 <input class="text-field" name="password" type="password" maxlength="256" autocomplete="current-password" required></label>
             <button class="button button-primary" type="submit">登录</button>
         </form>
+        <p><a href="{{ url_for('auth.activate') }}">账号激活</a> · <a href="{{ url_for('auth.reset_password') }}">凭重置码设置密码</a></p>
     </section>
 </div>
 {% endblock %}

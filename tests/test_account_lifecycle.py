@@ -1,15 +1,17 @@
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
 from helpers import TEST_PASSWORD, book, csrf_token, execute, record_url, row, scalar
 
 from hospital import db
 from hospital.account_lifecycle import (
     change_password,
-    disable_account,
     insert_account,
     issue_token,
     redeem_token,
 )
+from hospital.auth import disable_account, enable_account, open_pending_account, reissue_account_credential
 
 
 NEW_PASSWORD = "new-course-test-pass"
@@ -24,6 +26,69 @@ def login(browser, role, username, password=TEST_PASSWORD):
 def auth_transaction(app, action, *args, **kwargs):
     with app.app_context(), db.transaction() as cursor:
         return action(cursor, *args, **kwargs)
+
+
+def submit_credential(browser, path, credential, password=NEW_PASSWORD):
+    page = browser.get(path)
+    assert page.status_code == 200 and page.cache_control.no_store
+    return browser.post(path, data={
+        "csrf_token": csrf_token(browser), "credential": credential,
+        "password": password, "password_confirmation": password,
+    })
+
+
+def test_opening_doctor_and_issuing_code_roll_back_with_caller(app, seed):
+    with pytest.raises(RuntimeError, match="rollback after issuing"):
+        with app.app_context(), db.transaction() as cursor:
+            cursor.execute("UPDATE doctors SET can_sign_record = FALSE WHERE staff_id = 3")
+            open_pending_account(cursor, "rollback-doctor", "doctor", staff_id=3)
+            raise RuntimeError("rollback after issuing")
+
+    assert scalar(seed, "SELECT can_sign_record FROM doctors WHERE staff_id = 3") == 1
+    assert scalar(seed, "SELECT COUNT(*) FROM sys_accounts WHERE staff_id = 3") == 0
+    assert scalar(seed, "SELECT COUNT(*) FROM account_tokens") == 0
+    assert scalar(seed, "SELECT COUNT(*) FROM audit_logs") == 0
+
+
+def test_reissued_activation_replaces_code_and_recovers_pending_account(app, seed):
+    account_id, first = auth_transaction(app, open_pending_account, "new-doctor", "doctor", staff_id=3)
+    assert auth_transaction(app, disable_account, account_id)
+    assert auth_transaction(app, enable_account, account_id)
+    assert row(seed, "SELECT account_status, password_hash, session_version FROM sys_accounts WHERE id = %s", (account_id,)) == {
+        "account_status": "pending_activation", "password_hash": None, "session_version": 3,
+    }
+    second = auth_transaction(app, reissue_account_credential, account_id, "activate")
+    latest = auth_transaction(app, reissue_account_credential, account_id, "activate")
+    assert len({first, second, latest}) == 3
+    assert scalar(seed, "SELECT session_version FROM sys_accounts WHERE id = %s", (account_id,)) == 5
+
+    browser = app.test_client()
+    assert browser.post("/activate", data={"credential": latest, "password": NEW_PASSWORD}).status_code == 403
+    for previous in (first, second):
+        invalid = submit_credential(browser, "/activate", previous)
+        assert invalid.status_code == 400 and previous not in invalid.text
+    success = submit_credential(browser, "/activate", latest)
+    assert success.status_code == 303 and success.location == "/login"
+    assert submit_credential(browser, "/activate", latest).status_code == 400
+    assert login(browser, "doctor", "new-doctor", NEW_PASSWORD).status_code == 303
+
+
+def test_reset_issuance_and_enable_invalidate_sessions(app, seed):
+    old, other = app.test_client(), app.test_client()
+    assert login(old, "admin", "admin").status_code == 303
+    reset = auth_transaction(app, reissue_account_credential, 11, "reset")
+    assert old.get("/schedules").location == "/login"
+    assert submit_credential(other, "/activate", reset).status_code == 400
+    assert submit_credential(other, "/reset-password", reset).status_code == 303
+    assert submit_credential(other, "/reset-password", reset).status_code == 400
+    assert login(other, "admin", "admin", NEW_PASSWORD).status_code == 303
+    assert auth_transaction(app, disable_account, 11)
+    assert auth_transaction(app, enable_account, 11)
+    assert not auth_transaction(app, enable_account, 11)
+    assert other.get("/schedules").location == "/login"
+    assert login(other, "admin", "admin", TEST_PASSWORD).status_code == 401
+    assert login(other, "admin", "admin", NEW_PASSWORD).status_code == 303
+    assert scalar(seed, "SELECT COUNT(*) FROM audit_logs WHERE action = 'account.enable' AND target_id = 11") == 1
 
 
 def test_activation_is_one_time_and_disable_revokes_existing_session(app, seed):

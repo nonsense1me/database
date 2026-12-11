@@ -9,7 +9,8 @@
 - **`patients` 患者**包含 `id`、`name` 和唯一的 `identity_number CHAR(18)`。有挂号历史的患者受外键保护。
 - **`registrations` 挂号**包含 `id`、`registered_at`、`patient_id`、`schedule_id`、`status` 和 `actual_fee DECIMAL(8,2)`。生成列 `active_booking_flag` 支撑有效挂号去重，旧挂号的未知费用为 NULL。取消时保存原医生、科室、出诊日期和时段，以便追溯。
 - **`medical_records` 病历**包含 `id`、唯一的 `registration_id`、`diagnosis`、`prescription`、`doctor_id`。录入时绑定登录医生，历史未知接诊人为 NULL。
-- **`sys_accounts` 账号**包含 `id`、唯一的 `staff_id` 或 `patient_id`、唯一的 `username`、`password_hash` 和 `role`（`admin`、`registrar`、`doctor`、`patient`）。患者账号仅绑定患者档案，其他账号仅绑定职工档案。登录后每次请求检查绑定和对应的资格。
+- **`sys_accounts` 账号**包含 `id`、唯一的 `staff_id` 或 `patient_id`、唯一的 `username`、`password_hash`、`role`、`account_status` 和 `session_version`。状态为待激活 `pending_activation`、已启用 `active`、已停用 `disabled`，启用时必须有密码哈希。患者账号仅绑定患者档案，其他账号仅绑定职工档案。
+- **`account_tokens` 凭据**包含所属账号或患者、`kind`、`selector_digest`、`digest`、`expires_at`、`used_at`、`revoked_at` 和 `failed_attempts`。两段凭据分别保存 SHA-256 摘要。`audit_logs` 保存操作人、对象、业务动作和必要的变更信息。
 
 完整 SQL 类型和约束见 [schema.sql](../sql/schema.sql)。
 
@@ -27,16 +28,25 @@
 
 ### 登录、激活与审计
 
+- **S2/S3 调用入口**。从 `hospital.auth` 导入以下四个函数。调用方先校验管理员权限，再把保存医生的同一个 `db.transaction()` 字典游标传入。异常在事务外处理，确保医生档案、账号、凭据和审计一起回滚。明文码仅在提交成功后交给领取人。
+  - `open_pending_account(cursor, username, "doctor", staff_id=staff_id)` 返回 `(account_id, activation_code)`。适用于保存医生并开通、补开账号。账号初始状态为 `pending_activation`，密码哈希为空。
+  - `disable_account(cursor, account_id)` 返回是否有状态变化。设置 `disabled`，递增会话版本并作废旧码。
+  - `enable_account(cursor, account_id)` 返回是否有状态变化。有密码哈希的账号恢复 `active`，未设密的账号恢复 `pending_activation`。两种情况都递增版本，待激活账号需重新签发激活码。职工在岗和医生资格仍由登录守卫判断。
+  - `reissue_account_credential(cursor, account_id, kind)` 返回新码或 `None`。待激活账号用 `"activate"`，启用账号用 `"reset"`。成功时撤销同类旧码，当场递增 `session_version`。完成激活或重置时再次更新密码和会话版本。
+- **统一设密页面**。用 `url_for("auth.activate")` 访问 `/activate`，用 `url_for("auth.reset_password")` 访问 `/reset-password`。两页通过 POST 接收 `csrf_token`、`credential`、`password` 和 `password_confirmation`，成功后返回登录页。发放时把页面地址和明文码分开提供。窗口档案接管需要先核验证明，再走患者模块自己的接管入口。
 - 调用 `hospital.account_lifecycle` 的写入方法时传入同一个 `db.transaction()` 的字典游标。账号开通、档案写入、签发凭据与业务审计可在同一事务提交。现有 `hospital.auth.insert_account` 仍用于直接开通，内部自带事务。
 - `insert_account(cursor, username, password, role, staff_id=…)` 返回账号 ID。密码传 `None` 创建待激活账号，已有密码时直接启用。患者归属改传 `patient_id`。用户名、职工归属和患者归属都受数据库唯一约束。
 - `issue_token(cursor, "activate", account_id=…)` 为待激活账号签发凭据。窗口已核验且尚未绑定账号的患者用 `issue_token(cursor, "activate", patient_id=…)`。`"reset"` 只能用于启用的已有账号。返回凭据或 `None`，成功重发会撤销旧码。发放方完成授权或身份核验后才可调用，凭据只在安全发放时展示。
 - `redeem_token(cursor, kind, credential, password)` 成功返回账号 ID，失败返回 `None`。窗口建档接管还需传入**服务端按身份证明校验得出的** `patient_id`，以及用户填写的 `username`。失败后正常提交事务保留错误次数，页面使用 `IDENTITY_ERROR`。绑定出现唯一冲突时回滚并返回同一提示。凭据按 UTC 计时，默认激活 24 小时、重置 15 分钟、连续输错 5 次作废。库中只存凭据各段的 SHA-256 摘要。
-- `change_password(cursor, account_id, current_password, new_password)` 与 `disable_account(cursor, account_id)` 返回布尔值。停用和完成重置或改密会更新 `session_version`。管理员在签发重置凭据时也可传 `invalidate_sessions=True`，使当时的会话立即失效。旧版浏览器会话需重新登录，旧账号密码哈希继续有效。
-- `write_audit(cursor, action, target_type, target_id, reason=…, details=…)` 从请求读取操作人，系统任务记为 `system`。原因与详情仅传业务编号、状态、计数和必要原因。凭据、证件号、手机号和病历正文不得写入审计。新增业务写操作请在原事务中记录。
+- `change_password(cursor, account_id, current_password, new_password)` 返回布尔值。成功改密会更新 `session_version` 并撤销旧码。
+- `hospital.audit.write_audit(cursor, action, target_type, target_id, *, reason=None, details=None, actor=None)` 写入 `audit_logs`。默认从请求读取操作人，系统任务记为 `system`，显式操作人用 `(account_id, role)`。原因与详情仅传业务编号、状态、计数和必要原因。凭据、证件号、手机号和病历正文不得写入审计。
+- 账号函数自动记录 `account.open`、`account.disable`、`account.enable` 和凭据签发、兑换。S3 修改医生权限时在原事务里记 `staff.permissions.change`，对象类型为 `staff`，对象 ID 用职工 ID，详情记录权限布尔值的变更。`doctors.can_sign_record BOOLEAN NOT NULL DEFAULT TRUE` 为病历签署权，独立于 `doctors.can_schedule`。何欣忆的病历模块读取同一列。
 - 业务入口与审计共用事务游标，并在写操作成功后记录一次。停诊使用 `schedule.suspend` 和排班 ID，详情记录取消笔数。解封使用 `patient.unfreeze` 和患者 ID。修订使用 `record.revise` 和病历 ID，详情记录新旧版本号。完整停诊、解封和病历修订操作原因由业务表保存，通用审计仅使用业务原因分类。
 - `roles_required` 负责入口角色校验。业务查询与写入仍须按 `g.account["patient_id"]` 或 `g.account["doctor_id"]` 校验目标归属。账号状态、职工在岗状态、排班资格与病历签署权分别判断。演示实例使用同一套角色登录与会话守卫。未核验患者、离线激活及院内管理操作的页面入口由对应模块接入。
 
 ### 状态、号源与病历
+
+**S4 排班表单约定**。诊室 `room VARCHAR(80)`，开始及结束 `start_time TIME`、`end_time TIME`，总容量 `total_slots BIGINT`，排班费 `registration_fee DECIMAL(8,2)`，放号及停挂 `release_time DATETIME`、`booking_deadline DATETIME`。新增表单可用 `initial_slots` 作为输入名，首次保存时将该值同时写入 `total_slots` 和 `remaining_slots`。容量调整时先锁定排班，按未释放的挂号数计算占用，校验新总容量不低于占用，再同步写入总容量和余号。排班费为空时沿用医生费用。S4 新排班只开放 `AM` 和 `PM`，新增表单与服务端提交同步校验。数据库继续保留 `FULL` 供旧排班查询和维护，当前旧表单的替换随 S4 提交。
 
 - `hospital.settings.REGISTRATION_STATUSES` 定义挂号展示状态。兼容工作台分支的 `missed`（已过号）历史记录，数据库另外预留 `pending_pay`。有效态去重包含 `booked`、`checked_in`、`in_consultation`、`completed`、`missed` 和 `pending_pay`，与待诊列表和业务限号的状态区间独立。签到和接诊时间统一使用 `checked_in_at`、`consult_started_at`，原预览版字段通过改名保留。核销码最多 12 个 ASCII 字符，同一排班内唯一。
 - 并发挂号、退号和签到，沿用先锁排班、再修改对应挂号的顺序。新增跨排班患者限号操作需要在同一事务串行化该患者的预约请求。候诊号与核销码在同一排班内唯一，预约编号全局唯一。历史预约编号回填为 `LEGACY-<挂号 ID>`，历史记录的核销码、签到与接诊时刻留空。
@@ -61,4 +71,5 @@
 - **H5 / A10 副本演练**。在独立 MySQL 8.0.46 实例，分别用原主线 `6fffcc4`、整改预览版 `dff949b` 和医生工作台分支 `a064f3a` 的结构建立模拟旧库。每套执行一次逻辑备份，恢复到两个独立副本。其中一个连续执行两次 `init-db`，另一个验证原备份能恢复。
 - **四项对账**。三套数据库连续两次均为零孤儿账号、八张核心表行数一致、挂号状态分布一致、零号源差异。主线和预览版各保留 1 笔 `booked`、1 笔 `completed`、1 笔 `cancelled`，医生工作台库另保留 1 笔停诊取消和 1 笔 `missed`。三套的管理员、医生和患者均能用旧密码登录。原联系方式、待核验状态、历史退号快照、病历版本和修订快照均通过核对。
 - **H6 / A1 与 A9 主线回归**。112 项主测试通过，另有 52 项科室、医生测试和 4 个子测试通过。科室与医生维护、挂号退号、病历三个 HTTP 冒烟脚本均通过。覆盖凭据过期、并发消费一次、停用后的两个浏览器会话失效、四角色与对象归属、证件和手机号脱敏、未确认病历查询，以及开户、退号、病历确认的审计操作人与脱敏内容。
+- **S2/S3 公共接口补验**。新增三条回归用例后，115 项主测试全部通过。验证保存医生、开通账号、签发与审计随调用方一起回滚。验证重发和重置码签发使旧会话失效、失效码不能重放，以及待激活和已有密码两类账号的恢复路径。
 - **团队联调待验**。将共享库实际备份恢复到隔离环境后，按同一流程复核 A10。医生开通页面和停诊、解封、病历修订入口上线后，在同一候选版本复核 A1/A9 对应页面与通用审计记录。
