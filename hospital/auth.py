@@ -3,13 +3,18 @@
 from functools import wraps
 
 import click
-from flask import Blueprint, abort, g, redirect, render_template, request, session, url_for
+from flask import Blueprint, abort, flash, g, redirect, render_template, request, session, url_for
 from flask.cli import with_appcontext
 from mysql.connector import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from . import db
+from .account_lifecycle import disable_account as disable_account
+from .account_lifecycle import enable_account as enable_account
 from .account_lifecycle import credentials_error, insert_account as insert_account_row
+from .account_lifecycle import open_pending_account as open_pending_account
+from .account_lifecycle import redeem_token
+from .account_lifecycle import reissue_account_credential as reissue_account_credential
 from .forms import require_csrf
 
 
@@ -66,7 +71,8 @@ def load_account():
 
 @bp.after_app_request
 def protect_account_pages(response):
-    if g.get("account") is not None or request.endpoint in {"auth.login", "auth.logout"}:
+    if g.get("account") is not None or request.endpoint in {
+            "auth.login", "auth.logout", "auth.activate", "auth.reset_password"}:
         response.cache_control.no_store = True
     return response
 
@@ -104,6 +110,31 @@ def login(role=None):
             return redirect(url_for(ROLE_HOME[account["role"]]), code=303)
         return render_template("login.html", role=role, error="无法使用此账号登录所选入口，请核对身份、账号和密码。"), 401
     return render_template("login.html", role=role)
+
+
+@bp.route("/activate", defaults={"kind": "activate"}, endpoint="activate", methods=["GET", "POST"])
+@bp.route("/reset-password", defaults={"kind": "reset"}, endpoint="reset_password", methods=["GET", "POST"])
+def set_password_with_credential(kind):
+    if request.method == "GET":
+        return render_template("account_credential.html", kind=kind)
+    require_csrf("表单已失效，请刷新页面后重试。")
+    password = request.form.get("password", "")
+    if not 8 <= len(password) <= 256 or password != request.form.get("password_confirmation"):
+        return render_template(
+            "account_credential.html", kind=kind, error="请输入 8–256 字符的密码，并确认两次输入一致。",
+        ), 400
+
+    credential = request.form.get("credential", "").strip()
+    with db.transaction() as cursor:
+        account_id = redeem_token(cursor, kind, credential, password)
+    if account_id is None:
+        return render_template(
+            "account_credential.html", kind=kind, error="凭据无效或已失效。请核对后重试，或联系签发人员。",
+        ), 400
+
+    session.clear()
+    flash("密码已设置，请登录。")
+    return redirect(url_for("auth.login"), code=303)
 
 
 @bp.post("/logout")

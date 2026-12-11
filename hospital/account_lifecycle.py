@@ -27,6 +27,15 @@ def insert_account(cursor, username, password, role, *, staff_id=None, patient_i
     return insert_account_hash(cursor, username, password_hash, role, staff_id=staff_id, patient_id=patient_id)
 
 
+def open_pending_account(cursor, username, role, *, staff_id=None, patient_id=None):
+    """Open an account and return (account_id, activation_code) in the caller's transaction."""
+    account_id = insert_account(cursor, username, None, role, staff_id=staff_id, patient_id=patient_id)
+    credential = issue_token(cursor, "activate", account_id=account_id)
+    if credential is None:
+        raise RuntimeError("无法为新账号签发激活码。")
+    return account_id, credential
+
+
 def insert_account_hash(cursor, username, password_hash, role, *, staff_id=None, patient_id=None):
     """Use an already computed password hash in a caller-owned transaction."""
     if not 1 <= len(username.strip()) <= 60:
@@ -64,8 +73,8 @@ def issue_token(cursor, kind, *, account_id=None, patient_id=None, invalidate_se
     """Issue one credential after caller authorization or identity verification."""
     if kind not in ("activate", "reset") or (account_id is None) == (patient_id is None):
         raise ValueError("凭据类型或签发对象不正确。")
-    if invalidate_sessions and (kind != "reset" or account_id is None):
-        raise ValueError("仅重置已有账号时可以立即退出旧会话。")
+    if invalidate_sessions and account_id is None:
+        raise ValueError("只有绑定账号的凭据可以使旧会话失效。")
     if account_id is not None:
         account = lock_account(cursor, account_id)
         required = "pending_activation" if kind == "activate" else "active"
@@ -99,6 +108,11 @@ def issue_token(cursor, kind, *, account_id=None, patient_id=None, invalidate_se
     return f"{selector}.{secret}"
 
 
+def reissue_account_credential(cursor, account_id, kind):
+    """Replace an activation or reset code and invalidate sessions at issuance."""
+    return issue_token(cursor, kind, account_id=account_id, invalidate_sessions=True)
+
+
 def digest(secret):
     return hashlib.sha256(secret.encode("ascii")).digest()
 
@@ -123,7 +137,7 @@ def redeem_token(cursor, kind, credential, password, *, patient_id=None, usernam
         account = lock_account(cursor, account_id)
         if not account or account["account_status"] != ("pending_activation" if kind == "activate" else "active"):
             return None
-    elif not patient_can_activate(cursor, owner["patient_id"]):
+    elif patient_id is None or not patient_can_activate(cursor, owner["patient_id"]):
         return None
 
     cursor.execute(
@@ -196,6 +210,20 @@ def disable_account(cursor, account_id):
     )
     revoke_account_tokens(cursor, account_id)
     write_audit(cursor, "account.disable", "account", account_id)
+    return True
+
+
+def enable_account(cursor, account_id):
+    """Resume a disabled account; an account without a password needs activation."""
+    account = lock_account(cursor, account_id)
+    if not account or account["account_status"] != "disabled":
+        return False
+    status = "active" if account["password_hash"] is not None else "pending_activation"
+    cursor.execute(
+        "UPDATE sys_accounts SET account_status = %s, session_version = session_version + 1 WHERE id = %s",
+        (status, account_id),
+    )
+    write_audit(cursor, "account.enable", "account", account_id, details={"status": status})
     return True
 
 
