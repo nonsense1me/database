@@ -143,6 +143,9 @@ WORKFLOW_COLUMNS = {
         "verification_status": "ENUM('verified','online_unverified') NOT NULL DEFAULT 'verified'",
         "no_show_count": "INT UNSIGNED NOT NULL DEFAULT 0",
         "booking_banned_until": "DATETIME",
+        "unfrozen_at": "DATETIME",
+        "unfrozen_by": "INT UNSIGNED",
+        "unfreeze_reason": "VARCHAR(200)",
     },
     "doctors": {"can_sign_record": "BOOLEAN NOT NULL DEFAULT TRUE"},
     "schedules": {
@@ -168,6 +171,7 @@ WORKFLOW_COLUMNS = {
         "consult_started_at": "DATETIME",
         "completed_at": "DATETIME",
         "cancel_reason": "VARCHAR(255)",
+        "cancelled_by_reason": "ENUM('user','counter','suspended','no_show')",
         "cancelled_at": "DATETIME",
         "cancelled_by": "INT UNSIGNED",
         "slot_released": "BOOLEAN",

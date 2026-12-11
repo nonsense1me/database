@@ -8,7 +8,10 @@
         <h1>{{ login_title }}</h1>
         {% if role == 'patient' %}
             <p>请使用本人的患者账号。</p>
-            <a href="{{ url_for('patient_onboarding.register') }}">首次开户</a>
+            <p>
+                <a href="{{ url_for('patient_onboarding.register') }}">首次开户</a> ·
+                <a href="{{ url_for('patient_onboarding.activate') }}">凭激活码开通</a>
+            </p>
         {% endif %}
     </div>
     <section class="panel booking-panel">
@@ -22,7 +25,7 @@
             <label>密码 <input class="text-field" name="password" type="password" maxlength="256" autocomplete="current-password" required></label>
             <button class="button button-primary" type="submit">登录</button>
         </form>
-        <p><a href="{{ url_for('auth.activate') }}">账号激活</a> · <a href="{{ url_for('auth.reset_password') }}">凭重置码设置密码</a></p>
+        <p>{% if role != 'patient' %}<a href="{{ url_for('auth.activate') }}">职工账号激活</a> · {% endif %}<a href="{{ url_for('auth.reset_password') }}">凭重置码找回密码</a></p>
     </section>
 </div>
 {% endblock %}

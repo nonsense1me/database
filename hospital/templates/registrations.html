@@ -7,6 +7,9 @@
     {% if patient_view %}<p>开诊前 2 小时可在本页自助退号；当日号需到挂号窗口办理。</p>{% endif %}
 </div>
 {% for message in get_flashed_messages() %}<p class="notice notice-success" role="status">{{ message }}</p>{% endfor %}
+{% for notice in suspension_notices %}
+    <p class="notice" role="status">停诊通知 · 挂号 {{ notice.registration_id }}（{{ notice.cancelled_visit_date }} {{ time_slot_labels[notice.cancelled_time_slot] }}）已取消。原因：{{ notice.cancel_reason }}</p>
+{% endfor %}
 <section class="panel booking-panel">
     <form class="filter-form" method="get">
         <label>状态

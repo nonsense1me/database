@@ -31,8 +31,10 @@
             <legend>医生资料</legend>
             <label>执业证号 <input class="text-field" name="license_no" maxlength="40" value="{{ values.license_no or '' }}"></label>
             <label>挂号费（元） <input class="text-field" name="registration_fee" type="number" min="0" max="999999.99" step="0.01" value="{{ values.registration_fee if values.registration_fee else '0.00' }}"></label>
-            <label><input name="can_schedule" type="checkbox" value="1" {% if values.can_schedule %}checked{% endif %}> 允许独立排班与接诊</label>
-            <p class="muted">此栏适用于医类岗位，规培生和实习生无独立排班和接诊权限。</p>
+            <label><input name="can_schedule" type="checkbox" value="1" {% if values.can_schedule %}checked{% endif %}> 允许独立排班</label>
+            <input name="can_sign_record" type="hidden" value="0">
+            <label><input name="can_sign_record" type="checkbox" value="1" {% if values.can_sign_record %}checked{% endif %}> 允许签署病历</label>
+            <p class="muted">规培生和实习生的独立排班及签署权限关闭。</p>
         </fieldset>
         <button class="button button-primary" type="submit">保存</button>
     </form>

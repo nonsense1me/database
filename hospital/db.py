@@ -1,6 +1,6 @@
 import secrets
 from contextlib import contextmanager
-from datetime import date, datetime, time, timedelta
+from datetime import datetime, time, timedelta
 from uuid import uuid4
 
 import click
@@ -14,20 +14,6 @@ from .settings import rule
 
 
 MAX_REMAINING_SLOTS = 2_147_483_647
-
-# —— 放号与限号参数（对应 docs/booking-state-contract.md §8，答辩演示值）——
-BOOK_AHEAD_DAYS = 14                 # 只开放未来 14 天内的排班
-BOOK_CLOSE_MINUTES_BEFORE_START = 120  # 开诊前 120 分钟停挂
-REFUND_COOLDOWN_DAYS = 7             # 退号冷却统计窗口
-REFUND_LIMIT_IN_COOLDOWN = 3         # 窗口内主动退号达到 3 次，暂停线上预约
-REFUND_DEADLINE_HOURS = 2            # 线上退号截止：开诊前 2 小时
-TIME_SLOT_START = {"AM": time(8, 0), "PM": time(13, 0), "FULL": time(8, 0)}
-TIME_SLOT_END = {"AM": time(12, 0), "PM": time(17, 0), "FULL": time(17, 0)}
-CHECKIN_OPEN_MINUTES = 120        # 开诊前 120 分钟开始签到
-NO_SHOW_WINDOW_DAYS = 90          # 爽约统计窗口
-NO_SHOW_LIMIT = 2                 # 窗口内爽约达到 2 次即冻结
-FREEZE_DAYS = 7                   # 冻结时长
-CHECKIN_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
 def masked_identity(column):
@@ -47,6 +33,18 @@ def masked_phone(column):
 
 class ScheduleLocked(Exception):
     """A registration protects the identity of the schedule."""
+
+
+class ScheduleOverlap(Exception):
+    """A legacy all-day schedule overlaps the proposed schedule."""
+
+
+class ScheduleHasConsultation(Exception):
+    """Suspension must wait for the consultations already in progress."""
+
+
+class PatientBookingFrozen(Exception):
+    """An online booking was attempted while a patient was frozen."""
 
 
 class RegistrationClosed(Exception):
@@ -77,36 +75,6 @@ def fetch_one(sql, parameters=()):
 
 class ScheduleUnavailable(Exception):
     """The selected schedule has no bookable slots."""
-
-
-class BookingWindowClosed(Exception):
-    """The schedule is outside the open-booking or before the cut-off time."""
-
-
-class CheckinWindowClosed(Exception):
-    """The registration is outside the check-in window."""
-
-
-class InvalidTransition(Exception):
-    """The registration is not in a state that allows this operation."""
-
-    def __init__(self, code, message):
-        super().__init__(message)
-        self.code = code
-        self.message = message
-
-
-class ScheduleHasConsultation(Exception):
-    """The schedule still has a patient in consultation, so it cannot be suspended."""
-
-
-class BookingLimitExceeded(Exception):
-    """A patient-level booking limit blocks this registration."""
-
-    def __init__(self, code, message):
-        super().__init__(message)
-        self.code = code
-        self.message = message
 
 
 class RegistrationNotFound(Exception):
@@ -214,18 +182,41 @@ ACTIVE_DOCTOR = """
     AND d.can_schedule = TRUE
 """
 
+# Schedule forms store Beijing wall time in DATETIME fields. Use the same
+# business clock under any MySQL session time zone, without changing audit time.
+BOOKING_NOW = "DATE_ADD(UTC_TIMESTAMP(), INTERVAL 8 HOUR)"
+SCHEDULE_VISIT_CURRENT = f"s.visit_date >= DATE({BOOKING_NOW})"
+SCHEDULE_RELEASED = f"(s.release_time IS NULL OR s.release_time <= {BOOKING_NOW})"
+SCHEDULE_BEFORE_DEADLINE = f"(s.booking_deadline IS NULL OR s.booking_deadline > {BOOKING_NOW})"
+SCHEDULE_WINDOW_OPEN = f"{SCHEDULE_VISIT_CURRENT} AND {SCHEDULE_RELEASED} AND {SCHEDULE_BEFORE_DEADLINE}"
+SCHEDULE_DOCTOR_ELIGIBLE = f"({ACTIVE_DOCTOR} AND dept.status = 'active' AND dept.id = st.department_id)"
+SCHEDULE_BOOKING_STATUS = f"""
+    CASE
+        WHEN s.status = 'suspended' THEN 'suspended'
+        WHEN s.status <> 'open' THEN 'closed'
+        WHEN NOT ({SCHEDULE_VISIT_CURRENT}) THEN 'past'
+        WHEN NOT {SCHEDULE_DOCTOR_ELIGIBLE} THEN 'unavailable'
+        WHEN NOT {SCHEDULE_BEFORE_DEADLINE} THEN 'deadline'
+        WHEN NOT {SCHEDULE_RELEASED} THEN 'waiting'
+        WHEN s.remaining_slots = 0 THEN 'sold_out'
+        ELSE 'available'
+    END AS booking_status
+"""
+
 
 def list_schedules(department_id, doctor_id, *, visit_date=None, include_past=False):
+    booking_status_column = f", {SCHEDULE_BOOKING_STATUS}" if include_past else ""
     return fetch_all(
         f"""
         SELECT s.id, s.id AS schedule_id, s.visit_date, s.time_slot, s.remaining_slots,
-               s.doctor_id, st.name AS doctor_name, st.title, d.registration_fee,
-               dept.id AS department_id, dept.name AS department_name
+               s.doctor_id, st.name AS doctor_name, st.title,
+               COALESCE(s.registration_fee, d.registration_fee) AS registration_fee,
+               dept.id AS department_id, dept.name AS department_name{booking_status_column}
         FROM schedules AS s
         JOIN doctors AS d ON d.id = s.doctor_id
         JOIN staff AS st ON st.id = d.staff_id
         JOIN departments AS dept ON dept.id = s.department_id
-        WHERE (%s OR (s.visit_date >= CURRENT_DATE AND s.status = 'open' AND {ACTIVE_DOCTOR} AND dept.status = 'active' AND dept.id = st.department_id))
+        WHERE (%s OR (s.status = 'open' AND {SCHEDULE_DOCTOR_ELIGIBLE} AND {SCHEDULE_WINDOW_OPEN}))
           AND (%s IS NULL OR dept.id = %s)
           AND (%s IS NULL OR d.id = %s)
           AND (%s IS NULL OR s.visit_date = %s)
@@ -252,14 +243,16 @@ def list_schedule_doctors(department_id=None, *, include_inactive=False):
 
 def get_schedule(schedule_id):
     return fetch_one(
-        """
-        SELECT s.id, s.doctor_id, s.visit_date, s.time_slot, s.remaining_slots,
+        f"""
+        SELECT s.*,
                st.name AS doctor_name,
+               {SCHEDULE_BOOKING_STATUS},
                EXISTS (SELECT 1 FROM registrations AS r
-                       WHERE r.schedule_id = s.id AND r.status <> 'cancelled') AS has_registrations
+                       WHERE r.schedule_id = s.id AND (r.status <> 'cancelled' OR NOT r.slot_released)) AS has_registrations
         FROM schedules AS s
         JOIN doctors AS d ON d.id = s.doctor_id
         JOIN staff AS st ON st.id = d.staff_id
+        JOIN departments AS dept ON dept.id = s.department_id
         WHERE s.id = %s
         """,
         (schedule_id,),
@@ -271,7 +264,8 @@ def lock_schedule(cursor, schedule_id):
     return cursor.fetchone()
 
 
-def eligible_doctor(cursor, doctor_id, department_id=None, *, check_department=True):
+def eligible_doctor(cursor, doctor_id, department_id=None, *, check_department=True, editing_schedule=False):
+    lock = "FOR UPDATE" if editing_schedule else "FOR SHARE"
     cursor.execute(
         f"""
         SELECT st.department_id, d.registration_fee FROM doctors AS d
@@ -279,7 +273,7 @@ def eligible_doctor(cursor, doctor_id, department_id=None, *, check_department=T
         JOIN departments AS dept ON dept.id = st.department_id
         WHERE d.id = %s AND {ACTIVE_DOCTOR}
           AND (NOT %s OR (dept.status = 'active' AND (%s IS NULL OR dept.id = %s)))
-        FOR SHARE
+        {lock}
         """,
         (doctor_id, check_department, department_id, department_id),
     )
@@ -289,41 +283,62 @@ def eligible_doctor(cursor, doctor_id, department_id=None, *, check_department=T
     return doctor
 
 
-def create_schedule(doctor_id, visit_date, remaining_slots, time_slot="FULL"):
+SCHEDULE_DETAIL_FIELDS = ("room", "start_time", "end_time", "registration_fee", "release_time", "booking_deadline")
+LOCKED_SCHEDULE_DETAILS = ("start_time", "end_time", "registration_fee")
+
+
+def check_all_day_overlap(cursor, doctor_id, visit_date, time_slot, *, exclude_id=None):
+    cursor.execute("""
+        SELECT id FROM schedules WHERE doctor_id = %s AND visit_date = %s
+        AND (%s IS NULL OR id <> %s) AND (time_slot = 'FULL' OR %s = 'FULL') LIMIT 1
+    """, (doctor_id, visit_date, exclude_id, exclude_id, time_slot))
+    if cursor.fetchone():
+        raise ScheduleOverlap
+
+
+def create_schedule(doctor_id, visit_date, remaining_slots, time_slot="FULL", *, details=None):
     with transaction() as cursor:
-        doctor = eligible_doctor(cursor, doctor_id)
+        doctor = eligible_doctor(cursor, doctor_id, editing_schedule=True)
+        check_all_day_overlap(cursor, doctor_id, visit_date, time_slot)
+        fields = tuple((details or {}).get(field) for field in SCHEDULE_DETAIL_FIELDS)
         cursor.execute(
             """
-            INSERT INTO schedules (doctor_id, visit_date, time_slot, remaining_slots, department_id)
-            VALUES (%s, %s, %s, %s, %s)
+            INSERT INTO schedules (doctor_id, visit_date, time_slot, remaining_slots, department_id,
+                room, start_time, end_time, registration_fee, release_time, booking_deadline)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
-            (doctor_id, visit_date, time_slot, remaining_slots, doctor["department_id"]),
+            (doctor_id, visit_date, time_slot, remaining_slots, doctor["department_id"], *fields),
         )
         return cursor.lastrowid
 
 
-def update_schedule(schedule_id, doctor_id, visit_date, time_slot="FULL"):
+def update_schedule(schedule_id, doctor_id, visit_date, time_slot="FULL", *, details=None):
     with transaction() as cursor:
         schedule = lock_schedule(cursor, schedule_id)
         if schedule is None:
             return False
-        if (doctor_id, visit_date, time_slot) == (schedule["doctor_id"], schedule["visit_date"], schedule["time_slot"]):
+        changes = {field: value for field, value in (details or {}).items()
+                   if field in SCHEDULE_DETAIL_FIELDS and value != schedule[field]}
+        moved = (doctor_id, visit_date, time_slot) != (schedule["doctor_id"], schedule["visit_date"], schedule["time_slot"])
+        if not moved and not changes:
             return True
         # Booking and cancellation lock the same schedule first. The locking
         # read sees any registration committed while this request was waiting.
+        if moved or any(field in changes for field in LOCKED_SCHEDULE_DETAILS):
+            cursor.execute("""
+                SELECT id FROM registrations WHERE schedule_id = %s
+                AND (status <> 'cancelled' OR NOT slot_released) LIMIT 1 FOR SHARE
+            """, (schedule_id,))
+            if cursor.fetchone():
+                raise ScheduleLocked
+        if moved:
+            doctor = eligible_doctor(cursor, doctor_id, editing_schedule=True)
+            check_all_day_overlap(cursor, doctor_id, visit_date, time_slot, exclude_id=schedule_id)
+            changes.update(doctor_id=doctor_id, visit_date=visit_date, time_slot=time_slot, department_id=doctor["department_id"])
+        assignments = ", ".join(f"{field} = %s" for field in changes)
         cursor.execute(
-            "SELECT id FROM registrations WHERE schedule_id = %s AND status <> 'cancelled' LIMIT 1 FOR SHARE",
-            (schedule_id,),
-        )
-        if cursor.fetchone():
-            raise ScheduleLocked
-        doctor = eligible_doctor(cursor, doctor_id)
-        cursor.execute(
-            """
-            UPDATE schedules SET doctor_id = %s, visit_date = %s, time_slot = %s, department_id = %s
-            WHERE id = %s
-            """,
-            (doctor_id, visit_date, time_slot, doctor["department_id"], schedule_id),
+            f"UPDATE schedules SET {assignments} WHERE id = %s",
+            (*changes.values(), schedule_id),
         )
         return True
 
@@ -332,143 +347,89 @@ def adjust_schedule_slots(schedule_id, delta):
     with transaction() as cursor:
         if lock_schedule(cursor, schedule_id) is None:
             return False
-        max_slots = MAX_REMAINING_SLOTS
-        if delta > 0:
-            cursor.execute(
-                "SELECT COUNT(*) AS booked FROM registrations WHERE schedule_id = %s AND status = 'booked'",
-                (schedule_id,),
-            )
-            max_slots -= cursor.fetchone()["booked"]
+        occupied = occupied_slots(cursor, schedule_id)
         cursor.execute(
             """
             UPDATE schedules
             SET total_slots = total_slots + %s, remaining_slots = remaining_slots + %s
             WHERE id = %s AND remaining_slots + %s BETWEEN 0 AND %s
+              AND total_slots BETWEEN %s AND %s
             """,
-            (delta, delta, schedule_id, delta, max_slots),
+            (delta, delta, schedule_id, delta, MAX_REMAINING_SLOTS - occupied,
+             occupied - delta, MAX_REMAINING_SLOTS - delta),
         )
         return cursor.rowcount == 1
 
 
-def schedule_start(schedule):
-    """排班开诊时刻：由 visit_date 与 time_slot 推导（时段定义见契约文档 §2.2）。"""
-    start = TIME_SLOT_START.get(schedule["time_slot"], time(8, 0))
-    return datetime.combine(schedule["visit_date"], start)
+def occupied_slots(cursor, schedule_id):
+    cursor.execute("SELECT COUNT(*) AS occupied FROM registrations WHERE schedule_id = %s AND slot_released = FALSE", (schedule_id,))
+    return cursor.fetchone()["occupied"]
 
 
-def schedule_end(schedule):
-    """排班结束时刻，用于签到窗口与未到诊结算。"""
-    end = TIME_SLOT_END.get(schedule["time_slot"], time(17, 0))
-    return datetime.combine(schedule["visit_date"], end)
+def set_schedule_capacity(schedule_id, total_slots):
+    with transaction() as cursor:
+        if lock_schedule(cursor, schedule_id) is None:
+            raise ScheduleUnavailable
+        occupied = occupied_slots(cursor, schedule_id)
+        if not occupied <= total_slots <= MAX_REMAINING_SLOTS:
+            raise SlotLimitExceeded
+        cursor.execute("UPDATE schedules SET total_slots = %s, remaining_slots = %s WHERE id = %s",
+                       (total_slots, total_slots - occupied, schedule_id))
 
 
-def new_checkin_code(cursor):
-    """生成全库唯一的 12 位核销码，唯一索引兜底。"""
-    for _ in range(5):
-        code = "".join(secrets.choice(CHECKIN_CODE_ALPHABET) for _ in range(12))
-        cursor.execute("SELECT 1 FROM registrations WHERE checkin_code = %s", (code,))
-        if cursor.fetchone() is None:
-            return code
-    raise RuntimeError("核销码生成失败，请重试。")
-
-
-def booking_window_error(now, schedule):
-    """放号/停挂校验。返回错误文案，None 表示可以预约。"""
-    start = schedule_start(schedule)
-    if schedule["visit_date"] < now.date():
-        return "该排班已过期，请选择今天或之后的排班。"
-    if schedule["visit_date"] > (now + timedelta(days=BOOK_AHEAD_DAYS)).date():
-        return f"排班只开放未来 {BOOK_AHEAD_DAYS} 天内的预约。"
-    if now >= start - timedelta(minutes=BOOK_CLOSE_MINUTES_BEFORE_START):
-        return (
-            f"开诊前 {BOOK_CLOSE_MINUTES_BEFORE_START // 60} 小时停止挂号，"
-            "请选择更晚的排班，或到医院窗口办理。"
-        )
-    return None
-
-
-def enforce_booking_limits(cursor, patient_id, schedule, now):
-    """患者维度的限号规则（契约文档 §4.2）。命中时抛出 BookingLimitExceeded。"""
-    cursor.execute(
-        """
-        SELECT
-            SUM(s.visit_date = %s AND s.department_id = %s) AS same_day_dept,
-            SUM(s.visit_date = %s AND s.time_slot = %s) AS same_day_slot
-        FROM registrations AS r
-        JOIN schedules AS s ON s.id = r.schedule_id
-        WHERE r.patient_id = %s
-          AND r.status NOT IN ('cancelled', 'no_show')
-          AND r.schedule_id <> %s
-        """,
-        (
-            schedule["visit_date"], schedule["department_id"],
-            schedule["visit_date"], schedule["time_slot"],
-            patient_id, schedule["id"],
-        ),
-    )
-    counts = cursor.fetchone() or {}
-    if counts.get("same_day_dept"):
-        raise BookingLimitExceeded(
-            "LIMIT_DAY_DEPT", "同一患者同一天在同一科室只能预约 1 个号。"
-        )
-    if (counts.get("same_day_slot") or 0) >= 2:
-        raise BookingLimitExceeded(
-            "LIMIT_SLOT", "同一患者同一就诊日的同一时段最多预约 2 个号。"
-        )
-
-    cursor.execute(
-        """
-        SELECT COUNT(*) AS no_shows
-        FROM registrations AS r
-        JOIN patients AS p ON p.id = r.patient_id
-        WHERE r.patient_id = %s AND r.status = 'no_show'
-          AND COALESCE(r.no_show_at, r.registered_at) >= %s
-          AND COALESCE(r.no_show_at, r.registered_at) > COALESCE(p.unfrozen_at, '1970-01-01')
-        """,
-        (patient_id, now - timedelta(days=NO_SHOW_WINDOW_DAYS)),
-    )
-    no_shows = (cursor.fetchone() or {}).get("no_shows") or 0
-    if no_shows >= NO_SHOW_LIMIT:
-        raise BookingLimitExceeded(
-            "FROZEN_NO_SHOW",
-            f"{NO_SHOW_WINDOW_DAYS} 天内爽约 {no_shows} 次，线上预约已冻结，请到医院窗口办理。",
-        )
-
-    cursor.execute(
-        """
-        SELECT COUNT(*) AS refunds
-        FROM registrations
-        WHERE patient_id = %s AND status = 'cancelled'
-          AND COALESCE(cancelled_by_reason, 'user') <> 'suspended'
-          AND registered_at >= %s
-        """,
-        (patient_id, now - timedelta(days=REFUND_COOLDOWN_DAYS)),
-    )
-    refunds = (cursor.fetchone() or {}).get("refunds") or 0
-    if refunds >= REFUND_LIMIT_IN_COOLDOWN:
-        raise BookingLimitExceeded(
-            "LIMIT_REFUND_COOLDOWN",
-            f"{REFUND_COOLDOWN_DAYS} 天内已退号 {refunds} 次，请到医院窗口办理。",
-        )
-
-
-def create_registration(patient_id, schedule_id):
-    now = datetime.now()
+def suspend_schedule(schedule_id, actor_id, reason):
     with transaction() as cursor:
         schedule = lock_schedule(cursor, schedule_id)
         if schedule is None:
             raise ScheduleUnavailable
-        if schedule.get("status", "open") != "open":
-            raise InvalidTransition("SCHEDULE_SUSPENDED", "该排班已停诊，请选择其他排班。")
-        window_error = booking_window_error(now, schedule)
-        if window_error:
-            raise BookingWindowClosed(window_error)
-        enforce_booking_limits(cursor, patient_id, schedule, now)
+        if schedule["status"] == "suspended":
+            return 0
+        cursor.execute("""
+            SELECT id FROM registrations WHERE schedule_id = %s AND
+            (status = 'in_consultation' OR (status = 'checked_in' AND consult_started_at IS NOT NULL)) LIMIT 1
+        """, (schedule_id,))
+        if cursor.fetchone():
+            raise ScheduleHasConsultation
+        cursor.execute("""
+            INSERT INTO patient_notifications (patient_id, registration_id, event_type)
+            SELECT patient_id, id, 'schedule.suspended' FROM registrations
+            WHERE schedule_id = %s AND status IN ('booked', 'checked_in')
+        """, (schedule_id,))
+        cursor.execute("""
+            INSERT INTO registration_events (registration_id, event_type, from_status, to_status, actor_account_id, reason)
+            SELECT id, 'schedule.suspended', status, 'cancelled', %s, %s FROM registrations
+            WHERE schedule_id = %s AND status IN ('booked', 'checked_in')
+        """, (actor_id, reason, schedule_id))
+        cursor.execute("""
+            UPDATE registrations SET status = 'cancelled', cancelled_by = %s, cancel_reason = %s,
+                cancelled_by_reason = 'suspended',
+                cancelled_at = UTC_TIMESTAMP(), cancelled_doctor_id = %s, cancelled_department_id = %s,
+                cancelled_visit_date = %s, cancelled_time_slot = %s
+            WHERE schedule_id = %s AND status IN ('booked', 'checked_in')
+        """, (actor_id, reason, schedule["doctor_id"], schedule["department_id"], schedule["visit_date"],
+              schedule["time_slot"], schedule_id))
+        cancelled = cursor.rowcount
+        cursor.execute("UPDATE schedules SET status = 'suspended', suspend_reason = %s WHERE id = %s", (reason, schedule_id))
+        write_audit(cursor, "schedule.suspend", "schedule", schedule_id, details={"cancelled_count": cancelled})
+        return cancelled
+
+
+def create_registration(patient_id, schedule_id, *, online=False):
+    with transaction() as cursor:
+        schedule = lock_schedule(cursor, schedule_id)
+        if schedule is None or schedule["status"] != "open":
+            raise ScheduleUnavailable
+        enforce_booking_limits(cursor, patient_id, schedule, datetime.now())
         doctor = eligible_doctor(cursor, schedule["doctor_id"], schedule["department_id"])
         # Different schedules do not share a row lock. This patient lock serializes
         # the verification check and limit across any schedules they try to book.
-        cursor.execute("SELECT verification_status FROM patients WHERE id = %s FOR UPDATE", (patient_id,))
+        cursor.execute("""
+            SELECT verification_status, CASE WHEN booking_banned_until > CURRENT_TIMESTAMP THEN booking_banned_until END AS frozen_until
+            FROM patients WHERE id = %s FOR UPDATE
+        """, (patient_id,))
         patient = cursor.fetchone()
+        if online and patient and patient["frozen_until"]:
+            raise PatientBookingFrozen(patient["frozen_until"])
         if patient and patient["verification_status"] == "online_unverified":
             limit = rule("booking.max_unverified_active")
             cursor.execute(
@@ -482,9 +443,9 @@ def create_registration(patient_id, schedule_id):
             if len(cursor.fetchall()) >= limit:
                 raise UnverifiedPatientLimit
         cursor.execute(
-            """
-            UPDATE schedules SET remaining_slots = remaining_slots - 1
-            WHERE id = %s AND remaining_slots > 0 AND visit_date >= CURRENT_DATE
+            f"""
+            UPDATE schedules AS s SET remaining_slots = remaining_slots - 1
+            WHERE s.id = %s AND s.remaining_slots > 0 AND {SCHEDULE_WINDOW_OPEN}
             """,
             (schedule_id,),
         )
@@ -496,52 +457,131 @@ def create_registration(patient_id, schedule_id):
             INSERT INTO registrations (patient_id, schedule_id, actual_fee, checkin_code)
             VALUES (%s, %s, %s, %s)
             """,
-            (patient_id, schedule_id, doctor["registration_fee"], checkin_code),
+            (patient_id, schedule_id,
+             schedule["registration_fee"] if schedule["registration_fee"] is not None else doctor["registration_fee"],
+             checkin_code),
         )
         return cursor.lastrowid
 
 
-# ---------------------------------------------------------------- Z3：停诊
+# ---------------------------------------------------------------- Z2–Z5：放号、限号、签到、停诊、结算
 
-def suspend_schedule(schedule_id, actor_id=None, reason="停诊"):
-    """停诊：同事务改排班状态并取消未接诊的挂号；按契约不返号。"""
-    with transaction() as cursor:
-        schedule = lock_schedule(cursor, schedule_id)
-        if schedule is None:
-            raise ScheduleUnavailable
-        cursor.execute(
-            "SELECT 1 FROM registrations WHERE schedule_id = %s AND status = 'checked_in' LIMIT 1",
-            (schedule_id,),
-        )
-        if cursor.fetchone() is not None:
-            raise ScheduleHasConsultation
-        cursor.execute(
-            "UPDATE schedules SET status = 'suspended', suspend_reason = %s WHERE id = %s",
-            (reason, schedule_id),
-        )
-        cursor.execute(
-            """
-            UPDATE registrations AS r
-            SET r.status = 'cancelled', r.cancelled_by_reason = 'suspended',
-                r.cancel_reason = %s,
-                r.status_changed_at = NOW(), r.status_changed_by = %s,
-                r.cancelled_doctor_id = %s, r.cancelled_department_id = %s,
-                r.cancelled_visit_date = %s, r.cancelled_time_slot = %s
-            WHERE r.schedule_id = %s AND r.status = 'booked'
-            """,
-            (reason[:200], actor_id, schedule["doctor_id"], schedule["department_id"],
-             schedule["visit_date"], schedule["time_slot"], schedule_id),
-        )
-        return cursor.rowcount
+BOOK_AHEAD_DAYS = 14   # 放号天数，与 settings 的 booking.advance_days 默认值一致
+TIME_SLOT_START = {"AM": time(8, 0), "PM": time(13, 0), "FULL": time(8, 0)}
+TIME_SLOT_END = {"AM": time(12, 0), "PM": time(17, 0), "FULL": time(17, 0)}
+CHECKIN_OPEN_MINUTES = 120
+NO_SHOW_WINDOW_DAYS = 90
+NO_SHOW_LIMIT = 2
+FREEZE_DAYS = 7
+REFUND_COOLDOWN_DAYS = 7
+REFUND_LIMIT_IN_COOLDOWN = 3
+REFUND_DEADLINE_HOURS = 2
+CHECKIN_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
-# ---------------------------------------------------------------- Z4：签到与候诊
+class CheckinWindowClosed(Exception):
+    """Outside the check-in window."""
+
+
+class BookingWindowClosed(Exception):
+    """The schedule is not open for booking right now."""
+
+
+class InvalidTransition(Exception):
+    """The registration is not in a state that allows this operation."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class BookingLimitExceeded(Exception):
+    """A patient-level booking limit blocks this registration."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def schedule_start(schedule):
+    start = TIME_SLOT_START.get(schedule["time_slot"], time(8, 0))
+    if schedule.get("start_time"):
+        start = schedule["start_time"]
+    return datetime.combine(schedule["visit_date"], start)
+
+
+def schedule_end(schedule):
+    end = TIME_SLOT_END.get(schedule["time_slot"], time(17, 0))
+    if schedule.get("end_time"):
+        end = schedule["end_time"]
+    return datetime.combine(schedule["visit_date"], end)
+
+
+def new_checkin_code(cursor):
+    for _ in range(5):
+        code = "".join(secrets.choice(CHECKIN_CODE_ALPHABET) for _ in range(12))
+        cursor.execute("SELECT 1 FROM registrations WHERE checkin_code = %s", (code,))
+        if cursor.fetchone() is None:
+            return code
+    raise RuntimeError("核销码生成失败，请重试。")
+
+
+def booking_window_error(now, schedule):
+    if schedule["visit_date"] < now.date():
+        return "该排班已过期，请选择今天或之后的排班。"
+    deadline = schedule.get("booking_deadline")
+    if deadline and now > deadline:
+        return "该排班已停止挂号，请选择其他排班。"
+    if now >= schedule_start(schedule) - timedelta(hours=REFUND_DEADLINE_HOURS):
+        return f"开诊前 {REFUND_DEADLINE_HOURS} 小时停止挂号，请选择更晚的排班。"
+    return None
+
+
+def enforce_booking_limits(cursor, patient_id, schedule, now):
+    cursor.execute(
+        """
+        SELECT
+            SUM(s.visit_date = %s AND s.department_id = %s) AS same_day_dept,
+            SUM(s.visit_date = %s AND s.time_slot = %s) AS same_day_slot
+        FROM registrations AS r
+        JOIN schedules AS s ON s.id = r.schedule_id
+        WHERE r.patient_id = %s
+          AND r.status NOT IN ('cancelled', 'no_show')
+          AND r.schedule_id <> %s
+        """,
+        (schedule["visit_date"], schedule["department_id"],
+         schedule["visit_date"], schedule["time_slot"],
+         patient_id, schedule["id"]),
+    )
+    counts = cursor.fetchone() or {}
+    if counts.get("same_day_dept"):
+        raise BookingLimitExceeded("LIMIT_DAY_DEPT", "同一患者同一天在同一科室只能预约 1 个号。")
+    if (counts.get("same_day_slot") or 0) >= 2:
+        raise BookingLimitExceeded("LIMIT_SLOT", "同一患者同一就诊日的同一时段最多预约 2 个号。")
+
+    cursor.execute(
+        """
+        SELECT COUNT(*) AS refunds FROM registrations
+        WHERE patient_id = %s AND status = 'cancelled'
+          AND COALESCE(cancelled_by_reason, 'user') <> 'suspended'
+          AND registered_at >= %s
+        """,
+        (patient_id, now - timedelta(days=REFUND_COOLDOWN_DAYS)),
+    )
+    if ((cursor.fetchone() or {}).get("refunds") or 0) >= REFUND_LIMIT_IN_COOLDOWN:
+        raise BookingLimitExceeded(
+            "LIMIT_REFUND_COOLDOWN",
+            f"{REFUND_COOLDOWN_DAYS} 天内退号达到 {REFUND_LIMIT_IN_COOLDOWN} 次，请到医院窗口办理。",
+        )
+
 
 def _load_registration_for_update(cursor, registration_id):
     cursor.execute(
         """
-        SELECT r.id, r.patient_id, r.schedule_id, r.status, r.queue_no, r.checkin_code
-        FROM registrations AS r WHERE r.id = %s FOR UPDATE
+        SELECT id, patient_id, schedule_id, status, queue_no, checkin_code
+        FROM registrations WHERE id = %s FOR UPDATE
         """,
         (registration_id,),
     )
@@ -557,12 +597,9 @@ def _next_queue_no(cursor, schedule_id):
 
 
 def check_in(registration_id, actor_id=None, *, patient_id=None, now=None):
-    """签到并领取候诊序号。重复签到返回原序号，不重复发号。"""
     now = now or datetime.now()
     with transaction() as cursor:
-        cursor.execute(
-            "SELECT schedule_id FROM registrations WHERE id = %s", (registration_id,)
-        )
+        cursor.execute("SELECT schedule_id FROM registrations WHERE id = %s", (registration_id,))
         head = cursor.fetchone()
         if head is None:
             raise RegistrationNotFound
@@ -576,22 +613,14 @@ def check_in(registration_id, actor_id=None, *, patient_id=None, now=None):
             return {"queue_no": registration["queue_no"], "already_checked_in": True}
         if registration["status"] != "booked":
             raise InvalidTransition("NOT_BOOKED", "该挂号当前状态不能签到。")
-
-        start = schedule_start(schedule)
-        end = schedule_end(schedule)
-        if now < start - timedelta(minutes=CHECKIN_OPEN_MINUTES):
+        if now < schedule_start(schedule) - timedelta(minutes=CHECKIN_OPEN_MINUTES):
             raise CheckinWindowClosed("未到签到时间：开诊前 120 分钟才可签到。")
-        if now > end:
+        if now > schedule_end(schedule):
             raise CheckinWindowClosed("签到时间已过，请到医院窗口处理。")
-
-        cursor.execute(
-            "SELECT verification_status FROM patients WHERE id = %s",
-            (registration["patient_id"],),
-        )
-        verification = (cursor.fetchone() or {}).get("verification_status")
-        if verification != "verified":
+        cursor.execute("SELECT verification_status FROM patients WHERE id = %s",
+                       (registration["patient_id"],))
+        if (cursor.fetchone() or {}).get("verification_status") != "verified":
             raise InvalidTransition("WRONG_VERIFICATION", "未完成实名核验，暂不能签到。")
-
         queue_no = _next_queue_no(cursor, schedule["id"])
         cursor.execute(
             """
@@ -608,7 +637,6 @@ def check_in(registration_id, actor_id=None, *, patient_id=None, now=None):
 
 
 def mark_missed(registration_id, actor_id=None, *, doctor_id=None, now=None):
-    """叫号未到：checked_in -> missed，保留复签资格，不返号。"""
     now = now or datetime.now()
     with transaction() as cursor:
         cursor.execute(
@@ -628,7 +656,8 @@ def mark_missed(registration_id, actor_id=None, *, doctor_id=None, now=None):
         cursor.execute(
             """
             UPDATE registrations
-            SET status = 'missed', missed_at = %s, status_changed_at = %s, status_changed_by = %s
+            SET status = 'missed', missed_at = %s, status_changed_at = %s, status_changed_by = %s,
+                is_missed_call = TRUE, missed_call_count = missed_call_count + 1
             WHERE id = %s AND status = 'checked_in'
             """,
             (now, now, actor_id, registration_id),
@@ -639,7 +668,6 @@ def mark_missed(registration_id, actor_id=None, *, doctor_id=None, now=None):
 
 
 def recheck(registration_id, actor_id=None, *, doctor_id=None, now=None):
-    """过号复签：missed -> checked_in，领取新的队尾号。"""
     now = now or datetime.now()
     with transaction() as cursor:
         cursor.execute(
@@ -675,29 +703,63 @@ def recheck(registration_id, actor_id=None, *, doctor_id=None, now=None):
         return {"queue_no": queue_no, "status": "checked_in"}
 
 
-# ---------------------------------------------------------------- Z5：未到诊结算
-
 def settle_no_show(now=None):
-    """把已经结束的排班中未签到/过号未复签的挂号结算为 no_show。幂等。"""
     now = now or datetime.now()
     with transaction() as cursor:
         cursor.execute(
             """
-            UPDATE registrations AS r
+            SELECT r.id, r.patient_id FROM registrations AS r
             JOIN schedules AS s ON s.id = r.schedule_id
-            SET r.status = 'no_show', r.no_show_at = %s, r.status_changed_at = %s
             WHERE r.status IN ('booked', 'missed')
               AND TIMESTAMP(s.visit_date,
                     CASE s.time_slot WHEN 'AM' THEN '12:00:00'
                                      WHEN 'PM' THEN '17:00:00' ELSE '17:00:00' END) < %s
             """,
-            (now, now, now),
+            (now,),
         )
-        return cursor.rowcount
+        rows = cursor.fetchall()
+        for row in rows:
+            cursor.execute(
+                """
+                UPDATE registrations
+                SET status = 'no_show', no_show_at = %s, status_changed_at = %s
+                WHERE id = %s AND status IN ('booked', 'missed')
+                """,
+                (now, now, row["id"]),
+            )
+            cursor.execute(
+                "UPDATE patients SET no_show_count = no_show_count + 1 WHERE id = %s",
+                (row["patient_id"],),
+            )
+        for patient_id in {row["patient_id"] for row in rows}:
+            cursor.execute(
+                """
+                UPDATE patients SET booking_banned_until = %s
+                WHERE id = %s AND no_show_count >= %s
+                """,
+                (now + timedelta(days=FREEZE_DAYS), patient_id, NO_SHOW_LIMIT),
+            )
+        return len(rows)
+
+
+def freeze_status(patient_id, now=None):
+    now = now or datetime.now()
+    row = fetch_one(
+        "SELECT no_show_count, booking_banned_until, unfrozen_at FROM patients WHERE id = %s",
+        (patient_id,),
+    )
+    if row is None:
+        raise RegistrationNotFound
+    banned = row["booking_banned_until"]
+    return {
+        "frozen": bool(banned and banned > now),
+        "no_shows": row["no_show_count"],
+        "frozen_until": banned if banned and banned > now else None,
+        "unfrozen_at": row["unfrozen_at"],
+    }
 
 
 def unfreeze_patient(patient_id, actor_id=None, reason=None):
-    """管理员解封：记录解封时间与原因，之后只统计解封后新增的爽约。"""
     reason = (reason or "").strip()
     if not reason:
         raise InvalidTransition("REASON_REQUIRED", "解封必须填写原因。")
@@ -706,47 +768,21 @@ def unfreeze_patient(patient_id, actor_id=None, reason=None):
         cursor.execute(
             """
             UPDATE patients
-            SET unfrozen_at = %s, unfrozen_by = %s, unfreeze_reason = %s
+            SET booking_banned_until = NULL, no_show_count = 0,
+                unfrozen_at = %s, unfrozen_by = %s, unfreeze_reason = %s
             WHERE id = %s
             """,
             (now, actor_id, reason[:200], patient_id),
         )
         if cursor.rowcount != 1:
             raise RegistrationNotFound
+        write_audit(cursor, "patient.unfreeze", "patient", patient_id,
+                    details={"reason": reason[:200]})
     return {"patient_id": patient_id, "unfrozen_at": now.isoformat(sep=" ", timespec="seconds")}
-
-
-def freeze_status(patient_id, now=None):
-    """返回患者是否被爽约冻结及剩余天数。"""
-    now = now or datetime.now()
-    row = fetch_one(
-        """
-        SELECT COUNT(*) AS no_shows, MAX(COALESCE(r.no_show_at, r.registered_at)) AS latest,
-               p.unfrozen_at
-        FROM registrations AS r
-        JOIN patients AS p ON p.id = r.patient_id
-        WHERE r.patient_id = %s AND r.status = 'no_show'
-          AND COALESCE(r.no_show_at, r.registered_at) >= %s
-          AND COALESCE(r.no_show_at, r.registered_at) > COALESCE(p.unfrozen_at, '1970-01-01')
-        GROUP BY p.unfrozen_at
-        """,
-        (patient_id, now - timedelta(days=NO_SHOW_WINDOW_DAYS)),
-    )
-    count = (row or {}).get("no_shows") or 0
-    if count < NO_SHOW_LIMIT:
-        return {"frozen": False, "no_shows": count, "frozen_until": None,
-                "unfrozen_at": (row or {}).get("unfrozen_at")}
-    until = (row["latest"] or now) + timedelta(days=FREEZE_DAYS)
-    return {"frozen": now < until, "no_shows": count, "frozen_until": until if now < until else None}
 
 
 def cancel_registration(registration_id, actor_id=None, reason=None, *,
                         channel="counter", patient_id=None, now=None):
-    """退号。
-
-    channel="counter"：窗口代退，必须填写原因，可退当日号；
-    channel="online"：患者自助退号，只允许开诊前 2 小时之前、且非当日号。
-    """
     now = now or datetime.now()
     registration = fetch_one(
         "SELECT schedule_id, patient_id FROM registrations WHERE id = %s", (registration_id,)
@@ -765,10 +801,11 @@ def cancel_registration(registration_id, actor_id=None, reason=None, *,
             if not reason:
                 raise InvalidTransition("REASON_REQUIRED", "窗口代退必须填写退号原因。")
             reason = reason[:200]
+            cancellation = "counter"
         else:
-            reason = "user"
-            deadline = schedule_start(schedule) - timedelta(hours=REFUND_DEADLINE_HOURS)
-            if now >= deadline:
+            reason = "患者自助退号"
+            cancellation = "user"
+            if now >= schedule_start(schedule) - timedelta(hours=REFUND_DEADLINE_HOURS):
                 raise InvalidTransition(
                     "REFUND_DEADLINE_PASSED",
                     f"线上退号需在开诊前 {REFUND_DEADLINE_HOURS} 小时办理，已超过截止时间。",
@@ -780,15 +817,15 @@ def cancel_registration(registration_id, actor_id=None, reason=None, *,
         cursor.execute(
             """
             UPDATE registrations AS r SET r.status = 'cancelled', r.slot_released = TRUE,
-                r.cancelled_at = UTC_TIMESTAMP(), r.cancelled_by = %s,
                 r.cancelled_by_reason = %s, r.cancel_reason = %s,
                 r.status_changed_at = NOW(), r.status_changed_by = %s,
+                r.cancelled_at = UTC_TIMESTAMP(), r.cancelled_by = %s,
                 r.cancelled_doctor_id = %s, r.cancelled_department_id = %s,
                 r.cancelled_visit_date = %s, r.cancelled_time_slot = %s
             WHERE r.id = %s AND r.status = 'booked'
               AND NOT EXISTS (SELECT 1 FROM medical_records AS m WHERE m.registration_id = r.id)
             """,
-            (actor_id, channel, reason, actor_id, schedule["doctor_id"], schedule["department_id"],
+            (cancellation, reason, actor_id, actor_id, schedule["doctor_id"], schedule["department_id"],
              schedule["visit_date"], schedule["time_slot"], registration_id),
         )
         if cursor.rowcount != 1:
@@ -806,7 +843,6 @@ REGISTRATION_COLUMNS = f"""
     COALESCE(r.cancelled_time_slot, s.time_slot) AS time_slot,
     doc.id AS doctor_id, st.name AS doctor_name, st.title,
     dept.id AS department_id, dept.name AS department_name,
-    r.cancelled_by_reason, r.queue_no, r.checkin_code,
     EXISTS (SELECT 1 FROM medical_records AS m WHERE m.registration_id = r.id) AS has_record
 """
 
@@ -940,12 +976,14 @@ class DoctorHasSchedules(Exception):
 
 
 DOCTOR_COLUMNS = """
-    SELECT d.id, d.staff_id, st.name, st.title, st.department_id, st.status,
+    SELECT d.id, d.staff_id, st.staff_no, st.name, st.title, st.department_id, st.status,
            d.registration_fee, d.license_no, d.can_schedule, dept.name AS department_name,
+           a.id AS account_id, a.username, a.role AS account_role, a.account_status,
            (SELECT COUNT(*) FROM schedules AS s WHERE s.doctor_id = d.id) AS schedule_count
     FROM doctors AS d
     JOIN staff AS st ON st.id = d.staff_id
     JOIN departments AS dept ON dept.id = st.department_id
+    LEFT JOIN sys_accounts AS a ON a.staff_id = st.id
 """
 
 
@@ -1013,20 +1051,28 @@ def get_doctor(doctor_id):
     return rows[0] if rows else None
 
 
-def create_doctor(name, title, department_id, *, fee=0, license_no=None):
+def insert_doctor(cursor, name, title, department_id, *, fee=0, license_no=None, staff_no=None):
+    cursor.execute(
+        """
+        INSERT INTO staff (staff_no, name, title, department_id, staff_category, employment_type)
+        VALUES (%s, %s, %s, %s, 'doctor', 'contract')
+        """,
+        (staff_no or uuid4().hex, name, title, department_id),
+    )
+    staff_id = cursor.lastrowid
+    cursor.execute(
+        "INSERT INTO doctors (staff_id, registration_fee, license_no) VALUES (%s, %s, %s)",
+        (staff_id, fee, license_no),
+    )
+    return cursor.lastrowid, staff_id
+
+
+def create_doctor(name, title, department_id, *, fee=0, license_no=None, staff_no=None):
     with transaction() as cursor:
-        cursor.execute(
-            """
-            INSERT INTO staff (staff_no, name, title, department_id, staff_category, employment_type)
-            VALUES (%s, %s, %s, %s, 'doctor', 'contract')
-            """,
-            (uuid4().hex, name, title, department_id),
+        doctor_id, _ = insert_doctor(
+            cursor, name, title, department_id, fee=fee, license_no=license_no, staff_no=staff_no,
         )
-        cursor.execute(
-            "INSERT INTO doctors (staff_id, registration_fee, license_no) VALUES (%s, %s, %s)",
-            (cursor.lastrowid, fee, license_no),
-        )
-        return cursor.lastrowid
+        return doctor_id
 
 
 def update_doctor(doctor_id, name, title, department_id, *, fee=0, license_no=None):
@@ -1054,8 +1100,8 @@ def update_doctor(doctor_id, name, title, department_id, *, fee=0, license_no=No
             (fee, license_no, doctor_id),
         )
 
-@click.command('settle-no-show')
-@click.option('--dry-run', is_flag=True, help='只统计不落库。')
+@click.command("settle-no-show")
+@click.option("--dry-run", is_flag=True, help="只统计不落库。")
 @with_appcontext
 def settle_no_show_command(dry_run):
     """把已结束排班里未签到/过号未复签的挂号结算为 no_show。"""
@@ -1070,7 +1116,7 @@ def settle_no_show_command(dry_run):
                                      WHEN 'PM' THEN '17:00:00' ELSE '17:00:00' END) < NOW()
             """
         )
-        click.echo(f'待结算 {row[pending]} 条。')
+        click.echo(f'待结算 {row["pending"]} 条。')
         return
     settled = settle_no_show()
     click.echo(f'已结算 {settled} 条未到诊记录。')

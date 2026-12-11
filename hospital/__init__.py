@@ -9,7 +9,7 @@ from mysql.connector import errorcode
 from . import auth, db, portal, records, registrations, schedules, staff
 from .catalog import bp as catalog_blueprint
 from .forms import booking_context, csrf_token, read_id, require_csrf
-from .patients import patient_onboarding, patients_blueprint
+from .patients import patient_admin, patient_onboarding, patients_blueprint
 
 
 def create_app():
@@ -39,6 +39,7 @@ def create_app():
     )
     app.register_blueprint(patients_blueprint)
     app.register_blueprint(patient_onboarding)
+    app.register_blueprint(patient_admin)
     app.register_blueprint(records.bp)
     app.register_blueprint(schedules.bp)
     app.register_blueprint(catalog_blueprint)
@@ -76,7 +77,10 @@ def create_app():
             return render_booking_page(form, error="请选择患者和排班。"), 400
 
         try:
-            registration_id = db.create_registration(patient_id, schedule_id)
+            registration_id = db.create_registration(patient_id, schedule_id, online=patient_view)
+        except db.PatientBookingFrozen as error:
+            until = error.args[0].strftime("%Y-%m-%d %H:%M")
+            return render_booking_page(form, error=f"线上预约已冻结至 {until}，可联系挂号窗口。"), 409
         except db.UnverifiedPatientLimit:
             return render_booking_page(form, error="待核验患者最多保留一笔未就诊预约，请到挂号窗口核验。"), 409
         except db.ScheduleUnavailable:
@@ -97,7 +101,7 @@ def create_app():
         flash(f"挂号成功，挂号单号 {registration_id}。")
         if patient_view:
             return redirect(url_for("portal.registrations"), code=303)
-        return redirect(url_for("index", **selection), code=303)
+        return redirect(url_for("index", patient_id=patient_id, **selection), code=303)
 
     @app.errorhandler(mysql.connector.Error)
     def database_error(error):
@@ -123,13 +127,19 @@ def render_booking_page(values, *, error=None):
     schedules = db.list_schedules(department_id, doctor_id)
     selected_schedule = next((slot for slot in schedules if slot["id"] == schedule_id), None)
     patient_view = g.account["role"] == "patient"
+    selected_patient_id = read_id(values, "patient_id")
     needs_verification = False
+    pending_activation = None
     if patient_view:
         patient = db.get_patient(g.account["patient_id"])
         needs_verification = bool(patient and patient["verification_status"] == "online_unverified")
     patients = []
     if not patient_view and selected_schedule and selected_schedule["remaining_slots"] > 0:
         patients = db.fetch_all("SELECT id, name FROM patients ORDER BY id")
+    if not patient_view and selected_patient_id:
+        selected_patient = db.get_patient(selected_patient_id)
+        if selected_patient and not selected_patient["has_account"]:
+            pending_activation = selected_patient["id"]
     return render_template(
         "index.html",
         departments=departments,
@@ -142,7 +152,8 @@ def render_booking_page(values, *, error=None):
         patient_view=patient_view,
         needs_verification=needs_verification,
         booking_endpoint="patient_booking" if patient_view else "index",
-        selected_patient_id=read_id(values, "patient_id"),
+        selected_patient_id=selected_patient_id,
+        pending_activation=pending_activation,
         csrf_token=csrf_token(),
         error=error,
     )

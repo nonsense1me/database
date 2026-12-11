@@ -17,7 +17,8 @@
         <p>选择科室、医生和出诊时间。登录后可为本人预约，并查看挂号记录和已完成病历。</p>
         <a class="button button-primary identity-action" href="{{ url_for('auth.login', role='patient') }}">患者登录</a>
         <a class="button button-secondary identity-action" href="{{ url_for('patient_onboarding.register') }}">首次开户</a>
-        <p class="muted">已有档案的患者可到挂号窗口核验并开通账号。</p>
+        <p><a href="{{ url_for('patient_onboarding.activate') }}">凭激活码开通</a> · <a href="{{ url_for('auth.reset_password') }}">找回密码</a></p>
+        <p class="muted">既有档案的激活码和密码重置码由挂号窗口核验签发。</p>
     </section>
     <section class="identity-staff" aria-labelledby="staff-entrance">
         <h2 id="staff-entrance">医院工作人员</h2>

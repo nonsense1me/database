@@ -41,6 +41,7 @@
                         <th scope="col">出诊日期</th>
                         <th scope="col">医生</th>
                         <th scope="col">余号</th>
+                        <th scope="col">预约状态</th>
                         <th scope="col">操作</th>
                     </tr>
                 </thead>
@@ -52,6 +53,7 @@
                                 <div class="doctor">{{ schedule.doctor_name }} <span>{{ schedule.department_name }}</span></div>
                             </td>
                             <td>{{ schedule.remaining_slots }}</td>
+                            <td>{{ booking_status_labels[schedule.booking_status] }}</td>
                             <td>
                                 <a class="button button-secondary button-small"
                                    href="{{ url_for('schedules.edit', schedule_id=schedule.id) }}"
@@ -71,8 +73,8 @@
         <form class="detail-form" method="post" action="{{ url_for('schedules.create') }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             {% include "schedules/fields.html" %}
-            <label for="remaining_slots">初始余号
-                <input class="text-field" type="number" id="remaining_slots" name="remaining_slots" min="0"
+            <label for="initial_slots">初始总容量
+                <input class="text-field" type="number" id="initial_slots" name="initial_slots" min="0"
                        max="{{ max_slots }}" step="1" value="{{ draft.remaining_slots }}" required>
             </label>
             <button class="button button-primary" type="submit">保存排班</button>

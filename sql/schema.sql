@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS registrations (
     consult_started_at DATETIME,
     completed_at DATETIME,
     cancel_reason VARCHAR(255),
+    cancelled_by_reason ENUM('user', 'counter', 'suspended', 'no_show'),
     cancelled_at DATETIME,
     cancelled_by INT UNSIGNED,
     slot_released BOOLEAN NOT NULL DEFAULT FALSE,
