@@ -16,10 +16,17 @@ bp.before_request(roles_required("patient")(lambda: None))
 def registrations():
     status = request.args.get("status")
     status = status if status in STATUSES else None
+    patient_id = g.account["patient_id"]
+    notices = db.fetch_all("""
+        SELECT n.registration_id, r.cancelled_visit_date, r.cancelled_time_slot, r.cancel_reason
+        FROM patient_notifications AS n JOIN registrations AS r ON r.id = n.registration_id
+        WHERE n.patient_id = %s AND r.patient_id = %s AND n.event_type = 'schedule.suspended'
+        ORDER BY n.id DESC
+    """, (patient_id, patient_id))
     return render_template(
         "registrations.html",
-        registrations=db.list_registrations(status, patient_id=g.account["patient_id"]),
-        statuses=STATUSES, status=status, patient_view=True,
+        registrations=db.list_registrations(status, patient_id=patient_id),
+        statuses=STATUSES, status=status, patient_view=True, suspension_notices=notices,
     )
 
 

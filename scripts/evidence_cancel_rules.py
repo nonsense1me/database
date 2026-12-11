@@ -17,6 +17,15 @@ from hospital import create_app, db  # noqa: E402
 app = create_app()
 
 
+def _admin_id():
+    with app.app_context():
+        row = db.fetch_one("SELECT id FROM sys_accounts WHERE role = 'admin' ORDER BY id LIMIT 1")
+        return (row or {}).get("id", 0)
+
+
+ADMIN_ID = _admin_id()
+
+
 def new_patient():
     identity = "DEMOZ3" + uuid.uuid4().hex[:10].upper()
     connection = db.get_db()
@@ -145,7 +154,7 @@ def main():
         for _ in range(3):
             sid, _ = free_schedule(did, "AM", 2)
             db.create_registration(p4, sid)
-            db.suspend_schedule(sid, reason="停诊不计次验证")
+            db.suspend_schedule(sid, ADMIN_ID, reason="停诊不计次验证")
             suspended_ids.append(sid)
         connection = db.get_db()
         with connection.cursor() as cursor:

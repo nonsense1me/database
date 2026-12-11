@@ -1,0 +1,61 @@
+{
+  "generated_at": "2026-12-11T17:07:14",
+  "cases": {
+    "a5_schedule_locked": {
+      "ok": false,
+      "code": "ScheduleLocked",
+      "expected": {
+        "ok": false,
+        "code": "ScheduleLocked"
+      },
+      "passed": true
+    },
+    "a5_suspend_no_refund": {
+      "passed": true,
+      "cancelled": 2,
+      "slots_before": 4,
+      "slots_after": 4
+    },
+    "a9_cancel_other_patient": {
+      "ok": false,
+      "code": "NOT_OWNER",
+      "expected": {
+        "ok": false,
+        "code": "NOT_OWNER"
+      },
+      "passed": true
+    },
+    "a9_doctor_other_schedule": {
+      "ok": false,
+      "code": "NOT_OWNER",
+      "expected": {
+        "ok": false,
+        "code": "NOT_OWNER"
+      },
+      "passed": true
+    },
+    "a5_suspended_not_bookable": {
+      "ok": false,
+      "code": "ScheduleUnavailable",
+      "passed": true
+    },
+    "a8_frozen_before_unfreeze": {
+      "frozen": true,
+      "no_shows": 2,
+      "passed": true
+    },
+    "a8_unfreeze": {
+      "ok": true,
+      "result": {
+        "patient_id": 310,
+        "unfrozen_at": "2026-12-11 17:07:14"
+      },
+      "passed": true
+    },
+    "a8_frozen_after_unfreeze": {
+      "frozen": false,
+      "passed": true
+    }
+  },
+  "passed": true
+}

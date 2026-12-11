@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}预约解封 · 医院挂号系统{% endblock %}
+{% block content %}
+<div class="page-heading"><h1>预约解封</h1></div>
+{% for message in get_flashed_messages() %}<p class="notice notice-success" role="status">{{ message }}</p>{% endfor %}
+<section class="panel booking-panel">
+    {% if patients %}
+    <div class="table-scroll">
+        <table>
+            <thead><tr><th>患者编号</th><th>患者姓名</th><th>冻结期限</th><th>解封</th></tr></thead>
+            <tbody>
+            {% for patient in patients %}
+                <tr>
+                    <td>{{ patient.id }}</td><td>{{ patient.name }}</td><td>{{ patient.booking_banned_until }}</td>
+                    <td><form class="detail-form" method="post" action="{{ url_for('patient_admin.unfreeze', patient_id=patient.id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ form_csrf_token() }}">
+                        <label>解封原因 <input class="text-field" name="reason" maxlength="200" required></label>
+                        <button class="button button-secondary" type="submit">确认解封</button>
+                    </form></td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}<p>当前没有冻结的线上预约账号。</p>{% endif %}
+</section>
+{% endblock %}

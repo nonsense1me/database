@@ -24,7 +24,7 @@ def signup(browser, **overrides):
 def account(seed):
     return row(
         seed,
-        """SELECT a.id, a.patient_id, a.password_hash, p.verification_status, p.phone_number
+        """SELECT a.id, a.patient_id, a.password_hash, a.session_version, p.verification_status, p.phone_number
            FROM sys_accounts AS a JOIN patients AS p ON p.id = a.patient_id
            WHERE a.username = %s""",
         (PROFILE["username"],),
@@ -80,7 +80,7 @@ def test_window_verification_checks_details_and_releases_online_limit(app, clien
     saved = account(seed)
     patient_id = saved["patient_id"]
     with browser.session_transaction() as session:
-        session["account_id"] = saved["id"]
+        session.update(account_id=saved["id"], session_version=saved["session_version"])
     assert book(browser, 1).status_code == 303
     second = book(browser, 3)
     assert second.status_code == 409 and "最多保留一笔未就诊预约" in second.text
@@ -100,6 +100,8 @@ def test_window_verification_checks_details_and_releases_online_limit(app, clien
     assert account(seed)["verification_status"] == "online_unverified"
     assert client.post(verify_path, data=details).location == edit_path
     assert account(seed)["verification_status"] == "verified"
+    assert scalar(seed, "SELECT COUNT(*) FROM audit_logs WHERE action = 'patient.verify' AND target_id = %s",
+                  (patient_id,)) == 1
     assert book(browser, 3).status_code == 303
 
 
@@ -111,7 +113,7 @@ def test_concurrent_requests_across_schedules_share_the_unverified_limit(app, se
     def submit(schedule_id):
         browser = app.test_client()
         with browser.session_transaction() as session:
-            session["account_id"] = saved["id"]
+            session.update(account_id=saved["id"], session_version=saved["session_version"])
         browser.get("/patient/booking")
         token = csrf_token(browser)
         barrier.wait(timeout=10)

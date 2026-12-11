@@ -14,6 +14,9 @@
 {% if needs_verification %}
     <p class="notice" role="status">身份待核验，最多保留一笔未就诊预约。请携带本人证件到挂号窗口核验。</p>
 {% endif %}
+{% if pending_activation %}
+    <p class="notice">所选患者账号待开通。<a href="{{ url_for('patients.create_account', patient_id=pending_activation) }}">核验后签发激活码</a></p>
+{% endif %}
 
 <div class="booking-layout">
     <section class="panel" aria-labelledby="schedule-heading">

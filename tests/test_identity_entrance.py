@@ -1,6 +1,6 @@
 import pytest
 
-from helpers import TEST_PASSWORD, book, csrf_token, scalar
+from helpers import TEST_PASSWORD, book, csrf_token, issue_patient_code, redeem_patient_code, scalar
 
 
 def select_role(browser, role, username):
@@ -11,13 +11,9 @@ def select_role(browser, role, username):
     })
 
 
-def open_patient_account(registrar, patient_id, username):
-    path = f"/patients/{patient_id}/account"
-    assert registrar.get(path).status_code == 200
-    return registrar.post(path, data={
-        "csrf_token": csrf_token(registrar), "username": username, "password": TEST_PASSWORD,
-        "password_confirmation": TEST_PASSWORD,
-    })
+def open_patient_account(app, registrar, patient_id, username):
+    code = issue_patient_code(registrar, patient_id)
+    return redeem_patient_code(app.test_client(), code, patient_id=patient_id, username=username)
 
 
 def test_anonymous_home_offers_all_four_roles(app):
@@ -46,7 +42,7 @@ def test_staff_enters_own_workbench_and_switches_at_home(app, role, destination)
 
 
 def test_patient_self_booking_is_bound_to_own_account(app, client, doctor_client, seed):
-    opened = open_patient_account(client, 1, "patient-one")
+    opened = open_patient_account(app, client, 1, "patient-one")
     assert opened.status_code == 303
     stored = scalar(seed, "SELECT password_hash FROM sys_accounts WHERE patient_id = 1")
     assert stored and stored != TEST_PASSWORD
@@ -86,11 +82,11 @@ def test_patient_self_booking_is_bound_to_own_account(app, client, doctor_client
     assert browser.get(f"/registrations/{own}/record").status_code == 403
 
 
-def test_only_registrar_can_link_patient_and_bound_archive_is_protected(client, admin_client, seed):
+def test_only_registrar_can_link_patient_and_bound_archive_is_protected(app, client, admin_client, seed):
     assert admin_client.get("/patients/3/account").status_code == 403
     assert client.post("/patients/3/account").status_code == 403
-    assert open_patient_account(client, 3, "patient-three").status_code == 303
+    assert open_patient_account(app, client, 3, "patient-three").status_code == 303
     assert client.get("/patients/3/account").status_code == 409
-    assert open_patient_account(client, 2, "patient-three").status_code == 409
+    assert open_patient_account(app, client, 2, "patient-three").status_code == 400
     assert client.post("/patients/3/delete", data={"csrf_token": csrf_token(client)}).status_code == 409
     assert scalar(seed, "SELECT COUNT(*) FROM patients WHERE id = 3") == 1

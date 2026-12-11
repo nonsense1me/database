@@ -70,8 +70,8 @@ INSERT INTO patients (name, identity_number) VALUES
 ON DUPLICATE KEY UPDATE id = patients.id;
 
 -- Historical visit to illustrate the registration-to-medical-record relationship.
-INSERT INTO schedules (visit_date, remaining_slots, doctor_id, department_id)
-VALUES ('2024-01-01', 0, @chen, @general)
+INSERT INTO schedules (visit_date, remaining_slots, total_slots, doctor_id, department_id)
+VALUES ('2024-01-01', 0, 1, @chen, @general)
 ON DUPLICATE KEY UPDATE id = schedules.id;
 
 SET @past_schedule = (SELECT id FROM schedules WHERE doctor_id = @chen AND visit_date = '2024-01-01' AND time_slot = 'FULL');

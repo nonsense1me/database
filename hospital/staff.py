@@ -2,6 +2,8 @@ from flask import Blueprint, flash, redirect, render_template, request, url_for
 from mysql.connector import IntegrityError, errorcode
 
 from . import db
+from .account_lifecycle import revoke_account_tokens
+from .audit import write_audit
 from .auth import roles_required
 from .forms import read_id, read_fee, require_csrf
 from .patients import IDENTITY_FORMAT
@@ -19,7 +21,7 @@ STATUSES = {"active": "在职", "on_leave": "休假", "departed": "离职"}
 STAFF_COLUMNS = f"""
     SELECT st.id, st.staff_no, st.name, st.staff_category, st.title, st.department_id,
            st.employment_type, st.status, dept.name AS department_name,
-           d.id AS doctor_id, d.license_no, d.registration_fee, d.can_schedule,
+           d.id AS doctor_id, d.license_no, d.registration_fee, d.can_schedule, d.can_sign_record,
            {db.masked_identity('st.id_card')}
     FROM staff AS st
     JOIN departments AS dept ON dept.id = st.department_id
@@ -61,7 +63,7 @@ def edit(staff_id=None):
     if request.method != "POST":
         return render_form(employee, employee or {
             "staff_category": "doctor", "employment_type": "contract",
-            "status": "active", "can_schedule": True,
+            "status": "active", "can_schedule": True, "can_sign_record": True,
         })
 
     require_csrf("职工表单已失效，请刷新页面后重试。")
@@ -99,6 +101,11 @@ def parse_form(form, employee):
     values["department_id"] = read_id(form, "department_id")
     values["registration_fee"] = read_fee(form)
     values["can_schedule"] = form.get("can_schedule") == "1" and values["employment_type"] not in ("resident", "intern")
+    values["can_sign_record"] = None
+    if values["employment_type"] in ("resident", "intern"):
+        values["can_sign_record"] = False
+    elif "can_sign_record" in form:
+        values["can_sign_record"] = "1" in form.getlist("can_sign_record")
 
     if not all(0 < len(values[field]) <= maximum for field, maximum in (
         ("staff_no", 32), ("name", 60), ("title", 60),
@@ -132,8 +139,8 @@ def save(staff_id, values):
             )
             staff_id = cursor.lastrowid
         else:
-            cursor.execute("SELECT id FROM staff WHERE id = %s FOR UPDATE", (staff_id,))
-            cursor.fetchone()
+            cursor.execute("SELECT status FROM staff WHERE id = %s FOR UPDATE", (staff_id,))
+            previous = cursor.fetchone()
             cursor.execute("SELECT id FROM doctors WHERE staff_id = %s FOR UPDATE", (staff_id,))
             if cursor.fetchone() and values["staff_category"] != "doctor":
                 raise ValueError
@@ -145,19 +152,37 @@ def save(staff_id, values):
                 """,
                 (*parameters, staff_id),
             )
+            if previous and previous["status"] != "departed" and values["status"] == "departed":
+                cursor.execute("SELECT id FROM sys_accounts WHERE staff_id = %s FOR UPDATE", (staff_id,))
+                account = cursor.fetchone()
+                if account:
+                    cursor.execute("UPDATE sys_accounts SET session_version = session_version + 1 WHERE id = %s", (account["id"],))
+                    revoke_account_tokens(cursor, account["id"])
+                write_audit(cursor, "staff.depart", "staff", staff_id)
+            if previous and previous["status"] != values["status"]:
+                write_audit(cursor, "staff.status.change", "staff", staff_id,
+                            details={"from": previous["status"], "to": values["status"]})
         if values["staff_category"] == "doctor":
-            doctor_fields = (values["license_no"] or None, values["registration_fee"], values["can_schedule"])
             # Update by staff ID. An independently duplicated license must raise
             # a unique-key error instead of updating its existing owner.
-            cursor.execute("SELECT id FROM doctors WHERE staff_id = %s FOR UPDATE", (staff_id,))
+            cursor.execute("SELECT id, can_schedule, can_sign_record FROM doctors WHERE staff_id = %s FOR UPDATE", (staff_id,))
             doctor = cursor.fetchone()
+            can_sign = values["can_sign_record"]
+            if can_sign is None:
+                can_sign = bool(doctor["can_sign_record"]) if doctor else True
+            permissions = {"can_schedule": values["can_schedule"], "can_sign_record": can_sign}
+            doctor_fields = (values["license_no"] or None, values["registration_fee"], *permissions.values())
             if doctor:
                 cursor.execute(
-                    "UPDATE doctors SET license_no = %s, registration_fee = %s, can_schedule = %s WHERE id = %s",
+                    "UPDATE doctors SET license_no = %s, registration_fee = %s, can_schedule = %s, can_sign_record = %s WHERE id = %s",
                     (*doctor_fields, doctor["id"]),
                 )
+                changes = {field: {"from": bool(doctor[field]), "to": enabled}
+                           for field, enabled in permissions.items() if bool(doctor[field]) != enabled}
+                if changes:
+                    write_audit(cursor, "staff.permissions.change", "staff", staff_id, details=changes)
             else:
                 cursor.execute(
-                    "INSERT INTO doctors (license_no, registration_fee, can_schedule, staff_id) VALUES (%s, %s, %s, %s)",
+                    "INSERT INTO doctors (license_no, registration_fee, can_schedule, can_sign_record, staff_id) VALUES (%s, %s, %s, %s, %s)",
                     (*doctor_fields, staff_id),
                 )

@@ -7,6 +7,7 @@ from werkzeug.security import generate_password_hash
 
 TEST_PASSWORD = "course-test-pass"
 TEST_PASSWORD_HASH = generate_password_hash(TEST_PASSWORD)
+TEST_PHONE = "13900000009"
 ACCOUNT_IDS = {"doctor": 1, "doctor2": 2, "admin": 11, "registrar": 12}
 
 TEST_DATABASE = os.environ.get("TEST_MYSQL_DATABASE", "hospital_registration_test")
@@ -14,6 +15,11 @@ if re.fullmatch(r"[A-Za-z0-9_]+_test", TEST_DATABASE) is None:
     raise ValueError("TEST_MYSQL_DATABASE 必须是名称以 _test 结尾的独立测试库。")
 
 TABLES_IN_DELETE_ORDER = (
+    "patient_notifications",
+    "registration_events",
+    "medical_record_revisions",
+    "account_tokens",
+    "audit_logs",
     "medical_records",
     "registrations",
     "schedules",
@@ -162,9 +168,34 @@ def use_account(client, username):
     """Authenticate the test session using a fixture account."""
     with client.session_transaction() as session:
         session["account_id"] = ACCOUNT_IDS[username]
+        session["session_version"] = 1
     return client
 
 
 def csrf_token(client):
     with client.session_transaction() as session:
         return session.get("csrf_token", "")
+
+
+def issue_patient_code(registrar, patient_id, *, reset=False, phone_number=TEST_PHONE):
+    action = "password-reset" if reset else "account"
+    path = f"/patients/{patient_id}/{action}"
+    assert registrar.get(path).status_code == 200
+    response = registrar.post(path, data={
+        "csrf_token": csrf_token(registrar), "identity_number": f"DEMO{patient_id:014d}",
+        "phone_number": phone_number,
+    })
+    assert response.status_code == 200 and response.cache_control.no_store
+    return re.search(r'id="issued-patient-code">([^<]+)', response.text)[1]
+
+
+def redeem_patient_code(browser, code, *, patient_id=1, username=None, password=TEST_PASSWORD):
+    path = "/patient/activate" if username is not None else "/reset-password"
+    assert browser.get(path).status_code == 200
+    fields = {
+        "csrf_token": csrf_token(browser), "credential": code,
+        "password": password, "password_confirmation": password,
+    }
+    if username is not None:
+        fields.update(username=username, patient_id=patient_id)
+    return browser.post(path, data=fields)

@@ -17,6 +17,15 @@ from hospital import create_app, db  # noqa: E402
 app = create_app()
 
 
+def _admin_id():
+    with app.app_context():
+        row = db.fetch_one("SELECT id FROM sys_accounts WHERE role = 'admin' ORDER BY id LIMIT 1")
+        return (row or {}).get("id", 0)
+
+
+ADMIN_ID = _admin_id()
+
+
 def new_patient():
     identity = "DEMOGD" + uuid.uuid4().hex[:10].upper()
     connection = db.get_db()
@@ -29,7 +38,7 @@ def new_patient():
         return cursor.lastrowid
 
 
-def free_schedule(doctor_id, slot, slots):
+def free_schedule(doctor_id, slot, slots, exclude=()):
     for offset in range(1, db.BOOK_AHEAD_DAYS + 1):
         visit = date.today() + timedelta(days=offset)
         row = db.fetch_one(
@@ -38,6 +47,8 @@ def free_schedule(doctor_id, slot, slots):
         )
         if row is None:
             return db.create_schedule(doctor_id, visit, slots, slot), visit
+        if row["id"] in exclude:
+            continue
         busy = db.fetch_one(
             "SELECT 1 FROM registrations WHERE schedule_id=%s AND status IN ('checked_in','missed') LIMIT 1",
             (row["id"],),
@@ -87,7 +98,7 @@ def main():
 
         # ---- A5：停诊取消不返号 ----
         before = db.fetch_one("SELECT remaining_slots FROM schedules WHERE id=%s", (schedule_id,))["remaining_slots"]
-        cancelled = db.suspend_schedule(schedule_id, reason="证据：停诊不返号")
+        cancelled = db.suspend_schedule(schedule_id, ADMIN_ID, reason="证据：停诊不返号")
         after = db.fetch_one("SELECT remaining_slots FROM schedules WHERE id=%s", (schedule_id,))["remaining_slots"]
         cases["a5_suspend_no_refund"] = {
             "passed": cancelled >= 1 and before == after,
@@ -116,19 +127,22 @@ def main():
         )
 
         # ---- A8：爽约冻结与管理员解封 ----
+        from datetime import datetime as _dt, timedelta as _td
+
         frozen_patient = new_patient()
-        for offset in (27, 28):
-            sid, _ = free_schedule(doctor_id, "AM", 2)
-            reg = db.create_registration(frozen_patient, sid)
-            connection = db.get_db()
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    "UPDATE registrations SET status='no_show', no_show_at=NOW() WHERE id=%s",
-                    (reg,),
-                )
-                connection.commit()
-        cases["a8_frozen_before_unfreeze"] = {"frozen": db.freeze_status(frozen_patient)["frozen"]}
-        cases["a8_frozen_before_unfreeze"]["passed"] = cases["a8_frozen_before_unfreeze"]["frozen"] is True
+        used = set()
+        for _ in range(db.NO_SHOW_LIMIT):
+            sid, _visit = free_schedule(doctor_id, "AM", 2, exclude=used)
+            used.add(sid)
+            db.create_registration(frozen_patient, sid)
+        db.settle_no_show(_dt.now() + _td(days=30))
+        cases["a8_frozen_before_unfreeze"] = {
+            "frozen": db.freeze_status(frozen_patient)["frozen"],
+            "no_shows": db.freeze_status(frozen_patient)["no_shows"],
+        }
+        cases["a8_frozen_before_unfreeze"]["passed"] = (
+            cases["a8_frozen_before_unfreeze"]["frozen"] is True
+        )
 
         cases["a8_unfreeze"] = capture(
             lambda: db.unfreeze_patient(frozen_patient, reason="复核后确认误判，管理员解封")

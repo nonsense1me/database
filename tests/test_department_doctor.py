@@ -181,6 +181,7 @@ class ModuleTestCase(unittest.TestCase):
     def use_account(self, role):
         with self.client.session_transaction() as session:
             session["account_id"] = fixtures[role]
+            session["session_version"] = 1
 
     def page(self, path):
         response = self.client.get(path)
