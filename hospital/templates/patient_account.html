@@ -1,21 +1,34 @@
 {% extends "base.html" %}
-{% block title %}开通患者账号 · 医院挂号系统{% endblock %}
+{% set activating = kind == 'activate' %}
+{% set heading = '签发患者激活码' if activating else '签发密码重置码' %}
+{% block title %}{{ heading }} · 医院挂号系统{% endblock %}
 {% block content %}
 <div class="page-heading page-heading-with-action">
-    <h1>开通患者账号</h1>
+    <h1>{{ heading }}</h1>
     <a class="button button-secondary" href="{{ url_for('patients.edit', patient_id=patient.id) }}">返回患者档案</a>
 </div>
 <section class="panel booking-panel identity-login">
     <p>患者 {{ patient.name }}（编号 {{ patient.id }}，证件号 {{ patient.masked_identity_number }}）</p>
-    <p class="muted">请先核对就诊者身份，再由患者设置本人的登录密码。</p>
+    {% if patient.masked_phone %}<p>登记电话 {{ patient.masked_phone }}</p>{% endif %}
+    <p class="muted">请当面核对患者证件及联系电话，将凭据交给患者本人。</p>
     {% if error %}<p class="notice notice-error" role="alert">{{ error }}</p>{% endif %}
-    {% if not patient.has_account %}
+    {% if code %}
+        <div class="notice notice-success" role="status">
+            <p>{{ '激活码' if activating else '重置码' }}有效期 {{ expires }}，只能使用一次。</p>
+            <p><code id="issued-patient-code">{{ code }}</code></p>
+            {% if activating %}
+                <p>请同时把患者编号 {{ patient.id }} 交给患者，从首页进入「凭激活码开通」。</p>
+            {% else %}
+                <p>请让患者从首页进入「找回密码」，自行设置新密码。</p>
+            {% endif %}
+        </div>
+    {% elif (activating and not patient.has_account) or (not activating and patient.has_account) %}
     <form class="detail-form" method="post">
         <input type="hidden" name="csrf_token" value="{{ form_csrf_token() }}">
-        <label>患者登录名 <input class="text-field" name="username" value="{{ username }}" maxlength="60" autocomplete="off" required></label>
-        <label>登录密码 <input class="text-field" type="password" name="password" minlength="8" maxlength="256" autocomplete="new-password" required></label>
-        <label>确认密码 <input class="text-field" type="password" name="password_confirmation" minlength="8" maxlength="256" autocomplete="new-password" required></label>
-        <button class="button button-primary" type="submit">开通账号</button>
+        <label>核对证件号 <input class="text-field" name="identity_number" maxlength="18" autocomplete="off" required></label>
+        <label>核对联系电话 <input class="text-field" type="tel" name="phone_number" maxlength="16" autocomplete="off" required></label>
+        <p class="muted">重新签发后，之前的同类凭据会失效。</p>
+        <button class="button button-primary" type="submit">核验并签发</button>
     </form>
     {% endif %}
 </section>

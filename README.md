@@ -28,7 +28,7 @@ $env:MYSQL_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'MySQL 
 ./.venv/Scripts/python.exe -m flask --app hospital run
 ```
 
-打开 [本地身份选择页](http://127.0.0.1:5000/)。患者首次使用时，由挂号员在「患者管理 → 编辑患者 → 开通患者账号」核对档案，并由患者输入登录名和密码。完成后，患者可从首页选择「患者预约挂号」。使用模拟患者演示时，也通过此流程开通。
+打开 [本地身份选择页](http://127.0.0.1:5000/)。新患者可选「首次开户」。已有档案的患者由挂号员在「患者管理 → 编辑患者」核验后签发激活码，患者凭患者编号和激活码自行设置用户名和密码。忘记密码的患者在窗口核验后领取重置码，再从首页选「找回密码」。演示步骤见 [患者账号交接与验收](docs/patient-account-handoff.md)。
 
 应用默认连接 `127.0.0.1:3306` 上的 `hospital_registration` 库。可用 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_USER`、`MYSQL_DATABASE` 配置连接。可设置 `FLASK_SECRET_KEY` 使服务重启后会话保持有效。
 
