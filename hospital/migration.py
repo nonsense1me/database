@@ -305,21 +305,31 @@ def upgrade_workflow_schema(cursor):
         cursor.execute("ALTER TABLE registrations " + ", ".join(additions))
 
     # —— 何欣忆 Q1–Q5：医生工作台、草稿/确认与修订留痕 ——
-    if ("doctors", "can_sign_record") not in columns:
+    # Each column is checked individually because newer schemas already ship
+    # some of them; adding them twice would fail with "Duplicate column name".
+    if ("doctors", "can_sign_record") not in existing:
         cursor.execute("ALTER TABLE doctors ADD can_sign_record BOOLEAN NOT NULL DEFAULT TRUE")
-    if ("registrations", "consult_started_at") not in columns:
+        existing["doctors", "can_sign_record"] = ("tinyint(1)", True, "")
+    if ("registrations", "consult_started_at") not in existing:
         cursor.execute("ALTER TABLE registrations ADD consult_started_at DATETIME NULL")
-    if ("medical_records", "status") not in columns:
-        cursor.execute("""
-            ALTER TABLE medical_records
-                ADD status ENUM('draft', 'confirmed') NOT NULL DEFAULT 'confirmed',
-                ADD version INT UNSIGNED NOT NULL DEFAULT 1,
-                ADD confirmed_at DATETIME NULL,
-                ADD confirmed_by INT UNSIGNED NULL,
-                ADD revision_reason VARCHAR(200) NULL,
-                ADD created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                ADD updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-        """)
+        existing["registrations", "consult_started_at"] = ("datetime", True, "")
+    record_claim_columns = {
+        "status": "ENUM('draft', 'confirmed') NOT NULL DEFAULT 'confirmed'",
+        "version": "INT UNSIGNED NOT NULL DEFAULT 1",
+        "confirmed_at": "DATETIME NULL",
+        "confirmed_by": "INT UNSIGNED NULL",
+        "revision_reason": "VARCHAR(200) NULL",
+        "created_at": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP",
+        "updated_at": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP",
+    }
+    record_additions = [
+        f"ADD {name} {definition}"
+        for name, definition in record_claim_columns.items()
+        if ("medical_records", name) not in existing
+    ]
+    if record_additions:
+        cursor.execute("ALTER TABLE medical_records " + ", ".join(record_additions))
+    if ("medical_records", "status") in existing:
         # Rows written by the old module were all final records; mark them confirmed.
         cursor.execute("""
             UPDATE medical_records
