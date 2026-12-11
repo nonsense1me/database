@@ -12,6 +12,16 @@
             <div><dt>科室</dt><dd>{{ registration.department_name }}</dd></div>
             <div><dt>出诊时间</dt><dd>{{ registration.visit_date }} {{ time_slot_labels[registration.time_slot] }}</dd></div>
             <div><dt>接诊医生</dt><dd>{{ record.attending_doctor or '历史接诊医生未知' }}</dd></div>
+            <div>
+                <dt>病历版本</dt>
+                <dd>
+                    第 {{ record.version }} 版（已确认）
+                    {% if record.version > 1 %}<span class="badge badge-done">含修订</span>{% endif %}
+                </dd>
+            </div>
+            {% if record.confirmed_at %}
+                <div><dt>确认时间</dt><dd>{{ record.confirmed_at.strftime('%Y-%m-%d %H:%M') }}</dd></div>
+            {% endif %}
         </dl>
     </div>
     <div class="record-body">
@@ -20,5 +30,8 @@
         <h3>处方</h3>
         <p class="record-text">{{ record.prescription }}</p>
     </div>
+    {% if record.revision_reason %}
+        <p class="muted">最近修订原因：{{ record.revision_reason }}</p>
+    {% endif %}
 </section>
 {% endblock %}

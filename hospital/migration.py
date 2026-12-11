@@ -303,3 +303,52 @@ def upgrade_workflow_schema(cursor):
     ]
     if additions:
         cursor.execute("ALTER TABLE registrations " + ", ".join(additions))
+
+    # —— 何欣忆 Q1–Q5：医生工作台、草稿/确认与修订留痕 ——
+    # Each column is checked individually because newer schemas already ship
+    # some of them; adding them twice would fail with "Duplicate column name".
+    if ("doctors", "can_sign_record") not in existing:
+        cursor.execute("ALTER TABLE doctors ADD can_sign_record BOOLEAN NOT NULL DEFAULT TRUE")
+        existing["doctors", "can_sign_record"] = ("tinyint(1)", True, "")
+    if ("registrations", "consult_started_at") not in existing:
+        cursor.execute("ALTER TABLE registrations ADD consult_started_at DATETIME NULL")
+        existing["registrations", "consult_started_at"] = ("datetime", True, "")
+    record_claim_columns = {
+        "status": "ENUM('draft', 'confirmed') NOT NULL DEFAULT 'confirmed'",
+        "version": "INT UNSIGNED NOT NULL DEFAULT 1",
+        "confirmed_at": "DATETIME NULL",
+        "confirmed_by": "INT UNSIGNED NULL",
+        "revision_reason": "VARCHAR(200) NULL",
+        "created_at": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP",
+        "updated_at": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP",
+    }
+    record_additions = [
+        f"ADD {name} {definition}"
+        for name, definition in record_claim_columns.items()
+        if ("medical_records", name) not in existing
+    ]
+    if record_additions:
+        cursor.execute("ALTER TABLE medical_records " + ", ".join(record_additions))
+    if ("medical_records", "status") in existing:
+        # Rows written by the old module were all final records; mark them confirmed.
+        cursor.execute("""
+            UPDATE medical_records
+               SET status = 'confirmed', version = 1,
+                   confirmed_at = COALESCE(confirmed_at, NOW())
+             WHERE status = 'confirmed'
+        """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS medical_record_revisions (
+            id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            record_id INT UNSIGNED NOT NULL,
+            version INT UNSIGNED NOT NULL,
+            diagnosis TEXT NOT NULL,
+            prescription TEXT NOT NULL,
+            revised_by INT UNSIGNED NULL,
+            revised_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            reason VARCHAR(200) NOT NULL,
+            CONSTRAINT uq_medical_record_revisions UNIQUE (record_id, version),
+            CONSTRAINT fk_medical_record_revisions_record FOREIGN KEY (record_id)
+                REFERENCES medical_records (id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    """)

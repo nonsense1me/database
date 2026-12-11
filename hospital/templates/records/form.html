@@ -29,6 +29,8 @@
                     <dd>
                         {% if registration.status == 'completed' %}
                             <span class="badge badge-done">已完成</span>
+                        {% elif registration.status == 'checked_in' %}
+                            <span class="badge badge-open">{% if registration.consult_started_at %}接诊中{% else %}候诊中{% endif %}</span>
                         {% elif registration.status == 'cancelled' %}
                             <span class="badge">已取消</span>
                         {% else %}
@@ -41,10 +43,15 @@
     </section>
 
     <section class="panel" aria-labelledby="record-heading">
-        {% if record %}
+        {% if record and record.record_status == 'confirmed' %}
             <div class="panel-header">
-                <h2 id="record-heading">病历内容</h2>
-                <p class="muted">病历编号 {{ record.id }} · 接诊医生 {{ record.attending_doctor or "历史接诊医生未知" }}</p>
+                <h2 id="record-heading">已确认病历</h2>
+                <p class="muted">
+                    病历编号 {{ record.id }} · 第 {{ record.version }} 版 ·
+                    接诊医生 {{ record.attending_doctor or '历史接诊医生未知' }}
+                    {% if record.confirmed_at %} · 确认于 {{ record.confirmed_at.strftime('%Y-%m-%d %H:%M') }}{% endif %}
+                    {% if record.revision_reason %} · 最近修订：{{ record.revision_reason }}{% endif %}
+                </p>
             </div>
             <div class="record-body">
                 <h3>诊断结果</h3>
@@ -52,15 +59,75 @@
                 <h3>处方</h3>
                 <p class="record-text">{{ record.prescription }}</p>
             </div>
-            <div class="record-actions">
-                <a class="button button-secondary" href="{{ url_for('records.list_records') }}">返回病历管理</a>
+
+            {% if revise_mode %}
+            <div class="panel-header">
+                <h2>修订病历</h2>
+                <p class="muted">修订会保存上一版原文快照；必须填写原因，患者端始终展示最新版。</p>
             </div>
-        {% elif registration.status != 'booked' %}
+            <form class="record-form" method="post"
+                  action="{{ url_for('records.record_for_registration', registration_id=registration.id) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="action" value="{{ actions.revise }}">
+                <div class="field">
+                    <label for="diagnosis">诊断结果<span class="required" aria-hidden="true">*</span></label>
+                    <textarea id="diagnosis" name="diagnosis" rows="5" maxlength="{{ max_length }}" required>{{ record.diagnosis }}</textarea>
+                    {% if errors.diagnosis %}<p class="field-error" role="alert">{{ errors.diagnosis }}</p>{% endif %}
+                </div>
+                <div class="field">
+                    <label for="prescription">处方<span class="required" aria-hidden="true">*</span></label>
+                    <textarea id="prescription" name="prescription" rows="6" maxlength="{{ max_length }}" required>{{ record.prescription }}</textarea>
+                    {% if errors.prescription %}<p class="field-error" role="alert">{{ errors.prescription }}</p>{% endif %}
+                </div>
+                <div class="field">
+                    <label for="reason">修订原因<span class="required" aria-hidden="true">*</span></label>
+                    <input id="reason" name="reason" type="text" maxlength="200" required
+                           placeholder="例如：复查结果更新，调整用药剂量">
+                </div>
+                <button class="button button-primary" type="submit">提交修订</button>
+            </form>
+
+            {% if revisions %}
+                <div class="panel-header">
+                    <h2>修订历史</h2>
+                </div>
+                <ol class="revision-list">
+                    {% for item in revisions %}
+                        <li>
+                            <strong>第 {{ item.version }} 版</strong>
+                            <span class="muted">
+                                {{ item.revised_at.strftime('%Y-%m-%d %H:%M') }} · {{ item.reason }}
+                            </span>
+                            <p class="record-text">诊断：{{ item.diagnosis }}</p>
+                            <p class="record-text">处方：{{ item.prescription }}</p>
+                        </li>
+                    {% endfor %}
+                </ol>
+            {% endif %}
+            {% else %}
+                <div class="record-actions">
+                    <a class="button button-secondary"
+                       href="{{ url_for('records.record_for_registration', registration_id=registration.id, revise=1) }}">修订病历</a>
+                </div>
+            {% endif %}
+
+            <div class="record-actions">
+                <a class="button button-secondary" href="{{ url_for('records.list_records') }}">返回医生工作台</a>
+            </div>
+
+        {% elif registration.status not in ['booked', 'checked_in'] %}
             <p class="muted">该挂号已关闭，无法录入病历。</p>
+
         {% else %}
             <div class="panel-header">
-                <h2 id="record-heading">填写病历</h2>
-                <p class="muted">保存后该挂号单状态会变为"已完成"，不能再重复录入。</p>
+                <h2 id="record-heading">{{ '继续填写草稿' if record else '填写病历' }}</h2>
+                <p class="muted">
+                    {% if registration.status == 'checked_in' and not registration.consult_started_at %}
+                        该患者已签到，请先在工作台点击「开始接诊」。
+                    {% else %}
+                        草稿可多次暂存，确认后锁定且患者可见；一条挂号单只保留一份病历。
+                    {% endif %}
+                </p>
             </div>
             <form class="record-form" method="post"
                   action="{{ url_for('records.record_for_registration', registration_id=registration.id) }}">
@@ -83,7 +150,10 @@
                     {% endif %}
                     <p class="field-hint">必填，最多 {{ max_length }} 字。</p>
                 </div>
-                <button class="button button-primary" type="submit">保存病历</button>
+                <div class="inline-actions">
+                    <button class="button button-secondary" type="submit" name="action" value="{{ actions.draft }}">暂存草稿</button>
+                    <button class="button button-primary" type="submit" name="action" value="{{ actions.confirm }}">保存病历并确认</button>
+                </div>
             </form>
         {% endif %}
     </section>

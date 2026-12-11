@@ -90,24 +90,14 @@ CREATE TABLE IF NOT EXISTS registrations (
     slot_released BOOLEAN NOT NULL DEFAULT FALSE,
     no_show_at DATETIME,
     actual_fee DECIMAL(8,2),
-    checkin_code CHAR(12) CHARACTER SET ascii,
-    checked_in_at DATETIME,
-    queue_no INT UNSIGNED,
     missed_at DATETIME,
-    no_show_at DATETIME,
     status_changed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     status_changed_by INT UNSIGNED,
     confirm_doctor_id INT UNSIGNED,
-    cancelled_by_reason ENUM('user', 'counter', 'suspended', 'no_show'),
-    cancel_reason VARCHAR(200),
     cancelled_doctor_id INT UNSIGNED,
     cancelled_department_id INT UNSIGNED,
     cancelled_visit_date DATE,
     cancelled_time_slot ENUM('AM', 'PM', 'FULL'),
-    cancelled_by_reason ENUM('user', 'counter', 'suspended', 'no_show'),
-    status_changed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    status_changed_by INT UNSIGNED,
-    confirm_doctor_id INT UNSIGNED,
     patient_id INT UNSIGNED NOT NULL,
     schedule_id INT UNSIGNED NOT NULL,
     active_booking_flag TINYINT GENERATED ALWAYS AS (
@@ -133,15 +123,30 @@ CREATE TABLE IF NOT EXISTS medical_records (
     doctor_id INT UNSIGNED,
     chief_complaint TEXT,
     status ENUM('draft', 'confirmed') NOT NULL DEFAULT 'confirmed',
-    confirmed_by INT UNSIGNED,
-    confirmed_at DATETIME,
     version INT UNSIGNED NOT NULL DEFAULT 1,
-    revision_reason VARCHAR(200),
+    confirmed_at DATETIME NULL,
+    confirmed_by INT UNSIGNED NULL,
+    revision_reason VARCHAR(200) NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     CONSTRAINT uq_medical_records_registration UNIQUE (registration_id),
     CONSTRAINT fk_medical_records_registration FOREIGN KEY (registration_id) REFERENCES registrations (id),
     CONSTRAINT fk_medical_records_doctor FOREIGN KEY (doctor_id) REFERENCES doctors (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Immutable snapshots of every confirmed version that was superseded by a revision.
+CREATE TABLE IF NOT EXISTS medical_record_revisions (
+    id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    record_id INT UNSIGNED NOT NULL,
+    version INT UNSIGNED NOT NULL,
+    diagnosis TEXT NOT NULL,
+    prescription TEXT NOT NULL,
+    revised_by INT UNSIGNED NULL,
+    revised_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    reason VARCHAR(200) NOT NULL,
+    CONSTRAINT uq_medical_record_revisions UNIQUE (record_id, version),
+    CONSTRAINT fk_medical_record_revisions_record FOREIGN KEY (record_id)
+        REFERENCES medical_records (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS sys_accounts (
