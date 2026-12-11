@@ -71,8 +71,8 @@
         <form class="detail-form" method="post" action="{{ url_for('schedules.create') }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             {% include "schedules/fields.html" %}
-            <label for="remaining_slots">初始余号
-                <input class="text-field" type="number" id="remaining_slots" name="remaining_slots" min="0"
+            <label for="initial_slots">初始总容量
+                <input class="text-field" type="number" id="initial_slots" name="initial_slots" min="0"
                        max="{{ max_slots }}" step="1" value="{{ draft.remaining_slots }}" required>
             </label>
             <button class="button button-primary" type="submit">保存排班</button>

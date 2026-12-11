@@ -9,7 +9,7 @@ from mysql.connector import errorcode
 from . import auth, db, portal, records, registrations, schedules, staff
 from .catalog import bp as catalog_blueprint
 from .forms import booking_context, csrf_token, read_id, require_csrf
-from .patients import patient_onboarding, patients_blueprint
+from .patients import patient_admin, patient_onboarding, patients_blueprint
 
 
 def create_app():
@@ -38,6 +38,7 @@ def create_app():
     )
     app.register_blueprint(patients_blueprint)
     app.register_blueprint(patient_onboarding)
+    app.register_blueprint(patient_admin)
     app.register_blueprint(records.bp)
     app.register_blueprint(schedules.bp)
     app.register_blueprint(catalog_blueprint)
@@ -75,7 +76,10 @@ def create_app():
             return render_booking_page(form, error="请选择患者和排班。"), 400
 
         try:
-            registration_id = db.create_registration(patient_id, schedule_id)
+            registration_id = db.create_registration(patient_id, schedule_id, online=patient_view)
+        except db.PatientBookingFrozen as error:
+            until = error.args[0].strftime("%Y-%m-%d %H:%M")
+            return render_booking_page(form, error=f"线上预约已冻结至 {until}，可联系挂号窗口。"), 409
         except db.UnverifiedPatientLimit:
             return render_booking_page(form, error="待核验患者最多保留一笔未就诊预约，请到挂号窗口核验。"), 409
         except db.ScheduleUnavailable:

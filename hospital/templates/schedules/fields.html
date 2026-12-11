@@ -20,8 +20,18 @@
 </label>
 <label for="time_slot">出诊时段
     <select id="time_slot" name="time_slot" required {% if schedule and schedule.has_registrations %}disabled{% endif %}>
-        {% for value, label in time_slot_labels.items() %}
+        {% for value, label in time_slot_labels.items() if value != 'FULL' or (schedule and schedule.time_slot == 'FULL') %}
         <option value="{{ value }}" {% if draft.time_slot == value %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
     </select>
 </label>
+<label>诊室 <input class="text-field" name="room" maxlength="80" value="{{ draft.room or '' }}"></label>
+<label>开始时间 <input class="text-field" type="time" name="start_time" step="1" value="{{ draft.start_time or '' }}" {% if schedule and schedule.has_registrations %}disabled{% endif %}></label>
+<label>结束时间 <input class="text-field" type="time" name="end_time" step="1" value="{{ draft.end_time or '' }}" {% if schedule and schedule.has_registrations %}disabled{% endif %}></label>
+<label>排班费用（元，留空沿用医生费用）
+    <input class="text-field" type="number" name="registration_fee" min="0" max="999999.99" step="0.01"
+           value="{{ draft.registration_fee if draft.registration_fee is defined and draft.registration_fee is not none else '' }}"
+           {% if schedule and schedule.has_registrations %}disabled{% endif %}>
+</label>
+<label>放号时间 <input class="text-field" type="datetime-local" name="release_time" step="1" value="{{ draft.release_time or '' }}"></label>
+<label>停挂时间 <input class="text-field" type="datetime-local" name="booking_deadline" step="1" value="{{ draft.booking_deadline or '' }}"></label>

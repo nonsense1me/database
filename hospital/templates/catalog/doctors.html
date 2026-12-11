@@ -42,6 +42,7 @@
                         <th scope="col">姓名</th>
                         <th scope="col">职称</th>
                         <th scope="col">所属科室</th>
+                        <th scope="col">账号状态</th>
                         <th scope="col">排班</th>
                         <th scope="col"><span class="visually-hidden">操作</span></th>
                     </tr>
@@ -53,6 +54,7 @@
                             <td>{{ doctor.name }}</td>
                             <td>{{ doctor.title }}</td>
                             <td>{{ doctor.department_name }}</td>
+                            <td>{{ account_statuses[doctor.account_status] }}</td>
                             <td>
                                 {% if doctor.schedule_count %}
                                     {{ doctor.schedule_count }} 条排班

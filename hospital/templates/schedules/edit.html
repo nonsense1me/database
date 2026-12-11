@@ -20,30 +20,43 @@
             <div><dt>排班编号</dt><dd>{{ schedule.id }}</dd></div>
         </dl>
         {% if schedule.has_registrations %}
-            <p class="muted">已有有效挂号，医生、日期和时段已锁定。可在下方调整余号。</p>
+            <p class="muted">已有有效挂号或仍占号的停诊记录。医生、日期、时段、出诊时间和费用已锁定。</p>
         {% endif %}
         <form class="detail-form" method="post" action="{{ url_for('schedules.edit', schedule_id=schedule.id) }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             {% include "schedules/fields.html" %}
-            {% if not schedule.has_registrations %}<button class="button button-primary" type="submit">保存修改</button>{% endif %}
+            <button class="button button-primary" type="submit">保存修改</button>
         </form>
     </section>
 
     <section class="panel booking-panel" aria-labelledby="slot-adjustment-heading">
-        <h2 id="slot-adjustment-heading">调整余号</h2>
+        <h2 id="slot-adjustment-heading">调整总容量</h2>
         <dl class="booking-summary">
+            <div><dt>当前总容量</dt><dd>{{ schedule.total_slots }}</dd></div>
             <div><dt>当前余号</dt><dd>{{ schedule.remaining_slots }}</dd></div>
         </dl>
         <form class="detail-form" method="post" action="{{ url_for('schedules.adjust_slots', schedule_id=schedule.id) }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <label for="slot_delta">增减数量
-                <input class="text-field" type="number" id="slot_delta" name="slot_delta"
-                       min="{{ -max_slots }}" max="{{ max_slots }}" step="1"
-                       aria-describedby="slot-delta-note" required>
+            <label for="total_slots">调整后总容量
+                <input class="text-field" type="number" id="total_slots" name="total_slots"
+                       min="0" max="{{ max_slots }}" step="1" value="{{ schedule.total_slots }}" required>
             </label>
-            <p class="muted" id="slot-delta-note">正数增加号源，负数减少号源。</p>
+            <p class="muted">总容量须覆盖所有未释放的号源。</p>
             <button class="button button-primary" type="submit">确认调整</button>
         </form>
     </section>
 </div>
+<section class="panel booking-panel">
+    <h2>停诊</h2>
+    {% if schedule.status == 'suspended' %}
+        <p>已停诊 · {{ schedule.suspend_reason }}</p>
+    {% else %}
+        <form class="detail-form" method="post" action="{{ url_for('schedules.suspend', schedule_id=schedule.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label>停诊原因 <input class="text-field" name="reason" maxlength="200" required></label>
+            <p class="muted">停诊会取消未接诊的预约并保留原号源占用，停诊原因会显示给受影响的患者。</p>
+            <button class="button button-secondary" type="submit">确认停诊</button>
+        </form>
+    {% endif %}
+</section>
 {% endblock %}

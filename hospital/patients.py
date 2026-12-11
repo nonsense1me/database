@@ -7,6 +7,7 @@ from werkzeug.security import generate_password_hash
 
 from . import db
 from .account_lifecycle import insert_account_hash
+from .audit import write_audit
 from .auth import ROLE_HOME, credentials_error, insert_account, roles_required
 from .forms import booking_context, csrf_token, require_csrf
 
@@ -14,6 +15,8 @@ from .forms import booking_context, csrf_token, require_csrf
 patients_blueprint = Blueprint("patients", __name__, url_prefix="/patients")
 patients_blueprint.before_request(roles_required("registrar")(lambda: None))
 patient_onboarding = Blueprint("patient_onboarding", __name__, url_prefix="/patient")
+patient_admin = Blueprint("patient_admin", __name__, url_prefix="/admin/patients")
+patient_admin.before_request(roles_required("admin")(lambda: None))
 IDENTITY_FORMAT = re.compile(r"(?:[0-9]{17}[0-9X]|DEMO[0-9]{14})")
 PHONE_FORMAT = re.compile(r"\+?[0-9]{7,15}")
 PATIENT_PATH = "/<int(min=1,max=4294967295):patient_id>"
@@ -26,6 +29,41 @@ MISSING_DELETE_GRANT = (
     "数据库账号缺少删除患者的权限。请联系管理员重新运行数据库初始化授权任务。"
 )
 SIGNUP_RESULT = "开户申请已提交。请尝试使用刚填写的账号登录；如无法登录，可携带证件到挂号窗口核验。"
+
+
+@patient_admin.get("/frozen")
+def frozen():
+    patients = db.fetch_all("""
+        SELECT id, name, booking_banned_until FROM patients
+        WHERE booking_banned_until > CURRENT_TIMESTAMP ORDER BY booking_banned_until, id
+    """)
+    return render_template("frozen_patients.html", patients=patients)
+
+
+@patient_admin.post(PATIENT_PATH + "/unfreeze")
+def unfreeze(patient_id):
+    require_csrf(EXPIRED_FORM)
+    reason = request.form.get("reason", "").strip()
+    if not 1 <= len(reason) <= 200:
+        return render_template("error.html", message="请填写解封原因，最多 200 字。"), 400
+    with db.transaction() as cursor:
+        cursor.execute("""
+            SELECT booking_banned_until > CURRENT_TIMESTAMP AS is_frozen
+            FROM patients WHERE id = %s FOR UPDATE
+        """, (patient_id,))
+        patient = cursor.fetchone()
+        if patient is None:
+            return render_template("error.html", message=PATIENT_NOT_FOUND), 404
+        if not patient["is_frozen"]:
+            return render_template("error.html", message="该患者当前没有待解除的冻结。"), 409
+        cursor.execute("""
+            UPDATE patients SET booking_banned_until = NULL, no_show_count = 0,
+                unfrozen_at = CURRENT_TIMESTAMP, unfrozen_by = %s, unfreeze_reason = %s
+            WHERE id = %s
+        """, (g.account["id"], reason, patient_id))
+        write_audit(cursor, "patient.unfreeze", "patient", patient_id)
+    flash("患者的线上预约冻结已解除。")
+    return redirect(url_for("patient_admin.frozen"), code=303)
 
 
 def patient_form_values(*, identity_required):

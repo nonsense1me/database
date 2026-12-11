@@ -63,6 +63,9 @@ CREATE TABLE IF NOT EXISTS patients (
     verification_status ENUM('verified', 'online_unverified') NOT NULL DEFAULT 'verified',
     no_show_count INT UNSIGNED NOT NULL DEFAULT 0,
     booking_banned_until DATETIME,
+    unfrozen_at DATETIME,
+    unfrozen_by INT UNSIGNED,
+    unfreeze_reason VARCHAR(200),
     CONSTRAINT uq_patients_identity_number UNIQUE (identity_number)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -81,6 +84,7 @@ CREATE TABLE IF NOT EXISTS registrations (
     consult_started_at DATETIME,
     completed_at DATETIME,
     cancel_reason VARCHAR(255),
+    cancelled_by_reason ENUM('user', 'counter', 'suspended', 'no_show'),
     cancelled_at DATETIME,
     cancelled_by INT UNSIGNED,
     slot_released BOOLEAN NOT NULL DEFAULT FALSE,

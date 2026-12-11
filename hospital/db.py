@@ -33,6 +33,18 @@ class ScheduleLocked(Exception):
     """A registration protects the identity of the schedule."""
 
 
+class ScheduleOverlap(Exception):
+    """A legacy all-day schedule overlaps the proposed schedule."""
+
+
+class ScheduleHasConsultation(Exception):
+    """Suspension must wait for the consultations already in progress."""
+
+
+class PatientBookingFrozen(Exception):
+    """An online booking was attempted while a patient was frozen."""
+
+
 class RegistrationClosed(Exception):
     """A closed registration cannot transition again."""
 
@@ -173,13 +185,17 @@ def list_schedules(department_id, doctor_id, *, visit_date=None, include_past=Fa
     return fetch_all(
         f"""
         SELECT s.id, s.id AS schedule_id, s.visit_date, s.time_slot, s.remaining_slots,
-               s.doctor_id, st.name AS doctor_name, st.title, d.registration_fee,
+               s.doctor_id, st.name AS doctor_name, st.title,
+               COALESCE(s.registration_fee, d.registration_fee) AS registration_fee,
                dept.id AS department_id, dept.name AS department_name
         FROM schedules AS s
         JOIN doctors AS d ON d.id = s.doctor_id
         JOIN staff AS st ON st.id = d.staff_id
         JOIN departments AS dept ON dept.id = s.department_id
-        WHERE (%s OR (s.visit_date >= CURRENT_DATE AND {ACTIVE_DOCTOR} AND dept.status = 'active' AND dept.id = st.department_id))
+        WHERE (%s OR (s.visit_date >= CURRENT_DATE AND s.status = 'open' AND {ACTIVE_DOCTOR}
+                     AND dept.status = 'active' AND dept.id = st.department_id
+                     AND (s.release_time IS NULL OR s.release_time <= CURRENT_TIMESTAMP)
+                     AND (s.booking_deadline IS NULL OR s.booking_deadline > CURRENT_TIMESTAMP)))
           AND (%s IS NULL OR dept.id = %s)
           AND (%s IS NULL OR d.id = %s)
           AND (%s IS NULL OR s.visit_date = %s)
@@ -207,10 +223,10 @@ def list_schedule_doctors(department_id=None, *, include_inactive=False):
 def get_schedule(schedule_id):
     return fetch_one(
         """
-        SELECT s.id, s.doctor_id, s.visit_date, s.time_slot, s.remaining_slots,
+        SELECT s.*,
                st.name AS doctor_name,
                EXISTS (SELECT 1 FROM registrations AS r
-                       WHERE r.schedule_id = s.id AND r.status <> 'cancelled') AS has_registrations
+                       WHERE r.schedule_id = s.id AND (r.status <> 'cancelled' OR NOT r.slot_released)) AS has_registrations
         FROM schedules AS s
         JOIN doctors AS d ON d.id = s.doctor_id
         JOIN staff AS st ON st.id = d.staff_id
@@ -225,7 +241,8 @@ def lock_schedule(cursor, schedule_id):
     return cursor.fetchone()
 
 
-def eligible_doctor(cursor, doctor_id, department_id=None, *, check_department=True):
+def eligible_doctor(cursor, doctor_id, department_id=None, *, check_department=True, editing_schedule=False):
+    lock = "FOR UPDATE" if editing_schedule else "FOR SHARE"
     cursor.execute(
         f"""
         SELECT st.department_id, d.registration_fee FROM doctors AS d
@@ -233,7 +250,7 @@ def eligible_doctor(cursor, doctor_id, department_id=None, *, check_department=T
         JOIN departments AS dept ON dept.id = st.department_id
         WHERE d.id = %s AND {ACTIVE_DOCTOR}
           AND (NOT %s OR (dept.status = 'active' AND (%s IS NULL OR dept.id = %s)))
-        FOR SHARE
+        {lock}
         """,
         (doctor_id, check_department, department_id, department_id),
     )
@@ -243,41 +260,62 @@ def eligible_doctor(cursor, doctor_id, department_id=None, *, check_department=T
     return doctor
 
 
-def create_schedule(doctor_id, visit_date, remaining_slots, time_slot="FULL"):
+SCHEDULE_DETAIL_FIELDS = ("room", "start_time", "end_time", "registration_fee", "release_time", "booking_deadline")
+LOCKED_SCHEDULE_DETAILS = ("start_time", "end_time", "registration_fee")
+
+
+def check_all_day_overlap(cursor, doctor_id, visit_date, time_slot, *, exclude_id=None):
+    cursor.execute("""
+        SELECT id FROM schedules WHERE doctor_id = %s AND visit_date = %s
+        AND (%s IS NULL OR id <> %s) AND (time_slot = 'FULL' OR %s = 'FULL') LIMIT 1
+    """, (doctor_id, visit_date, exclude_id, exclude_id, time_slot))
+    if cursor.fetchone():
+        raise ScheduleOverlap
+
+
+def create_schedule(doctor_id, visit_date, remaining_slots, time_slot="FULL", *, details=None):
     with transaction() as cursor:
-        doctor = eligible_doctor(cursor, doctor_id)
+        doctor = eligible_doctor(cursor, doctor_id, editing_schedule=True)
+        check_all_day_overlap(cursor, doctor_id, visit_date, time_slot)
+        fields = tuple((details or {}).get(field) for field in SCHEDULE_DETAIL_FIELDS)
         cursor.execute(
             """
-            INSERT INTO schedules (doctor_id, visit_date, time_slot, remaining_slots, department_id)
-            VALUES (%s, %s, %s, %s, %s)
+            INSERT INTO schedules (doctor_id, visit_date, time_slot, remaining_slots, department_id,
+                room, start_time, end_time, registration_fee, release_time, booking_deadline)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
-            (doctor_id, visit_date, time_slot, remaining_slots, doctor["department_id"]),
+            (doctor_id, visit_date, time_slot, remaining_slots, doctor["department_id"], *fields),
         )
         return cursor.lastrowid
 
 
-def update_schedule(schedule_id, doctor_id, visit_date, time_slot="FULL"):
+def update_schedule(schedule_id, doctor_id, visit_date, time_slot="FULL", *, details=None):
     with transaction() as cursor:
         schedule = lock_schedule(cursor, schedule_id)
         if schedule is None:
             return False
-        if (doctor_id, visit_date, time_slot) == (schedule["doctor_id"], schedule["visit_date"], schedule["time_slot"]):
+        changes = {field: value for field, value in (details or {}).items()
+                   if field in SCHEDULE_DETAIL_FIELDS and value != schedule[field]}
+        moved = (doctor_id, visit_date, time_slot) != (schedule["doctor_id"], schedule["visit_date"], schedule["time_slot"])
+        if not moved and not changes:
             return True
         # Booking and cancellation lock the same schedule first. The locking
         # read sees any registration committed while this request was waiting.
+        if moved or any(field in changes for field in LOCKED_SCHEDULE_DETAILS):
+            cursor.execute("""
+                SELECT id FROM registrations WHERE schedule_id = %s
+                AND (status <> 'cancelled' OR NOT slot_released) LIMIT 1 FOR SHARE
+            """, (schedule_id,))
+            if cursor.fetchone():
+                raise ScheduleLocked
+        if moved:
+            doctor = eligible_doctor(cursor, doctor_id, editing_schedule=True)
+            check_all_day_overlap(cursor, doctor_id, visit_date, time_slot, exclude_id=schedule_id)
+            changes.update(doctor_id=doctor_id, visit_date=visit_date, time_slot=time_slot, department_id=doctor["department_id"])
+        assignments = ", ".join(f"{field} = %s" for field in changes)
         cursor.execute(
-            "SELECT id FROM registrations WHERE schedule_id = %s AND status <> 'cancelled' LIMIT 1 FOR SHARE",
-            (schedule_id,),
-        )
-        if cursor.fetchone():
-            raise ScheduleLocked
-        doctor = eligible_doctor(cursor, doctor_id)
-        cursor.execute(
-            """
-            UPDATE schedules SET doctor_id = %s, visit_date = %s, time_slot = %s, department_id = %s
-            WHERE id = %s
-            """,
-            (doctor_id, visit_date, time_slot, doctor["department_id"], schedule_id),
+            f"UPDATE schedules SET {assignments} WHERE id = %s",
+            (*changes.values(), schedule_id),
         )
         return True
 
@@ -286,34 +324,88 @@ def adjust_schedule_slots(schedule_id, delta):
     with transaction() as cursor:
         if lock_schedule(cursor, schedule_id) is None:
             return False
-        max_slots = MAX_REMAINING_SLOTS
-        if delta > 0:
-            cursor.execute(
-                "SELECT COUNT(*) AS booked FROM registrations WHERE schedule_id = %s AND status = 'booked'",
-                (schedule_id,),
-            )
-            max_slots -= cursor.fetchone()["booked"]
+        occupied = occupied_slots(cursor, schedule_id)
         cursor.execute(
             """
             UPDATE schedules
             SET total_slots = total_slots + %s, remaining_slots = remaining_slots + %s
             WHERE id = %s AND remaining_slots + %s BETWEEN 0 AND %s
+              AND total_slots BETWEEN %s AND %s
             """,
-            (delta, delta, schedule_id, delta, max_slots),
+            (delta, delta, schedule_id, delta, MAX_REMAINING_SLOTS - occupied,
+             occupied - delta, MAX_REMAINING_SLOTS - delta),
         )
         return cursor.rowcount == 1
 
 
-def create_registration(patient_id, schedule_id):
+def occupied_slots(cursor, schedule_id):
+    cursor.execute("SELECT COUNT(*) AS occupied FROM registrations WHERE schedule_id = %s AND slot_released = FALSE", (schedule_id,))
+    return cursor.fetchone()["occupied"]
+
+
+def set_schedule_capacity(schedule_id, total_slots):
+    with transaction() as cursor:
+        if lock_schedule(cursor, schedule_id) is None:
+            raise ScheduleUnavailable
+        occupied = occupied_slots(cursor, schedule_id)
+        if not occupied <= total_slots <= MAX_REMAINING_SLOTS:
+            raise SlotLimitExceeded
+        cursor.execute("UPDATE schedules SET total_slots = %s, remaining_slots = %s WHERE id = %s",
+                       (total_slots, total_slots - occupied, schedule_id))
+
+
+def suspend_schedule(schedule_id, actor_id, reason):
     with transaction() as cursor:
         schedule = lock_schedule(cursor, schedule_id)
         if schedule is None:
             raise ScheduleUnavailable
+        if schedule["status"] == "suspended":
+            return 0
+        cursor.execute("""
+            SELECT id FROM registrations WHERE schedule_id = %s AND
+            (status = 'in_consultation' OR (status = 'checked_in' AND consult_started_at IS NOT NULL)) LIMIT 1
+        """, (schedule_id,))
+        if cursor.fetchone():
+            raise ScheduleHasConsultation
+        cursor.execute("""
+            INSERT INTO patient_notifications (patient_id, registration_id, event_type)
+            SELECT patient_id, id, 'schedule.suspended' FROM registrations
+            WHERE schedule_id = %s AND status IN ('booked', 'checked_in')
+        """, (schedule_id,))
+        cursor.execute("""
+            INSERT INTO registration_events (registration_id, event_type, from_status, to_status, actor_account_id, reason)
+            SELECT id, 'schedule.suspended', status, 'cancelled', %s, %s FROM registrations
+            WHERE schedule_id = %s AND status IN ('booked', 'checked_in')
+        """, (actor_id, reason, schedule_id))
+        cursor.execute("""
+            UPDATE registrations SET status = 'cancelled', cancelled_by = %s, cancel_reason = %s,
+                cancelled_by_reason = 'suspended',
+                cancelled_at = UTC_TIMESTAMP(), cancelled_doctor_id = %s, cancelled_department_id = %s,
+                cancelled_visit_date = %s, cancelled_time_slot = %s
+            WHERE schedule_id = %s AND status IN ('booked', 'checked_in')
+        """, (actor_id, reason, schedule["doctor_id"], schedule["department_id"], schedule["visit_date"],
+              schedule["time_slot"], schedule_id))
+        cancelled = cursor.rowcount
+        cursor.execute("UPDATE schedules SET status = 'suspended', suspend_reason = %s WHERE id = %s", (reason, schedule_id))
+        write_audit(cursor, "schedule.suspend", "schedule", schedule_id, details={"cancelled_count": cancelled})
+        return cancelled
+
+
+def create_registration(patient_id, schedule_id, *, online=False):
+    with transaction() as cursor:
+        schedule = lock_schedule(cursor, schedule_id)
+        if schedule is None or schedule["status"] != "open":
+            raise ScheduleUnavailable
         doctor = eligible_doctor(cursor, schedule["doctor_id"], schedule["department_id"])
         # Different schedules do not share a row lock. This patient lock serializes
         # the verification check and limit across any schedules they try to book.
-        cursor.execute("SELECT verification_status FROM patients WHERE id = %s FOR UPDATE", (patient_id,))
+        cursor.execute("""
+            SELECT verification_status, CASE WHEN booking_banned_until > CURRENT_TIMESTAMP THEN booking_banned_until END AS frozen_until
+            FROM patients WHERE id = %s FOR UPDATE
+        """, (patient_id,))
         patient = cursor.fetchone()
+        if online and patient and patient["frozen_until"]:
+            raise PatientBookingFrozen(patient["frozen_until"])
         if patient and patient["verification_status"] == "online_unverified":
             limit = rule("booking.max_unverified_active")
             cursor.execute(
@@ -330,6 +422,8 @@ def create_registration(patient_id, schedule_id):
             """
             UPDATE schedules SET remaining_slots = remaining_slots - 1
             WHERE id = %s AND remaining_slots > 0 AND visit_date >= CURRENT_DATE
+              AND (release_time IS NULL OR release_time <= CURRENT_TIMESTAMP)
+              AND (booking_deadline IS NULL OR booking_deadline > CURRENT_TIMESTAMP)
             """,
             (schedule_id,),
         )
@@ -337,7 +431,7 @@ def create_registration(patient_id, schedule_id):
             raise ScheduleUnavailable
         cursor.execute(
             "INSERT INTO registrations (patient_id, schedule_id, actual_fee) VALUES (%s, %s, %s)",
-            (patient_id, schedule_id, doctor["registration_fee"]),
+            (patient_id, schedule_id, schedule["registration_fee"] if schedule["registration_fee"] is not None else doctor["registration_fee"]),
         )
         return cursor.lastrowid
 
@@ -352,6 +446,7 @@ def cancel_registration(registration_id):
         cursor.execute(
             """
             UPDATE registrations AS r SET r.status = 'cancelled', r.slot_released = TRUE,
+                r.cancelled_by_reason = 'counter',
                 r.cancelled_at = UTC_TIMESTAMP(), r.cancelled_by = %s,
                 r.cancelled_doctor_id = %s, r.cancelled_department_id = %s,
                 r.cancelled_visit_date = %s, r.cancelled_time_slot = %s
@@ -509,12 +604,14 @@ class DoctorHasSchedules(Exception):
 
 
 DOCTOR_COLUMNS = """
-    SELECT d.id, d.staff_id, st.name, st.title, st.department_id, st.status,
+    SELECT d.id, d.staff_id, st.staff_no, st.name, st.title, st.department_id, st.status,
            d.registration_fee, d.license_no, d.can_schedule, dept.name AS department_name,
+           a.id AS account_id, a.username, a.role AS account_role, a.account_status,
            (SELECT COUNT(*) FROM schedules AS s WHERE s.doctor_id = d.id) AS schedule_count
     FROM doctors AS d
     JOIN staff AS st ON st.id = d.staff_id
     JOIN departments AS dept ON dept.id = st.department_id
+    LEFT JOIN sys_accounts AS a ON a.staff_id = st.id
 """
 
 
@@ -582,20 +679,28 @@ def get_doctor(doctor_id):
     return rows[0] if rows else None
 
 
-def create_doctor(name, title, department_id, *, fee=0, license_no=None):
+def insert_doctor(cursor, name, title, department_id, *, fee=0, license_no=None, staff_no=None):
+    cursor.execute(
+        """
+        INSERT INTO staff (staff_no, name, title, department_id, staff_category, employment_type)
+        VALUES (%s, %s, %s, %s, 'doctor', 'contract')
+        """,
+        (staff_no or uuid4().hex, name, title, department_id),
+    )
+    staff_id = cursor.lastrowid
+    cursor.execute(
+        "INSERT INTO doctors (staff_id, registration_fee, license_no) VALUES (%s, %s, %s)",
+        (staff_id, fee, license_no),
+    )
+    return cursor.lastrowid, staff_id
+
+
+def create_doctor(name, title, department_id, *, fee=0, license_no=None, staff_no=None):
     with transaction() as cursor:
-        cursor.execute(
-            """
-            INSERT INTO staff (staff_no, name, title, department_id, staff_category, employment_type)
-            VALUES (%s, %s, %s, %s, 'doctor', 'contract')
-            """,
-            (uuid4().hex, name, title, department_id),
+        doctor_id, _ = insert_doctor(
+            cursor, name, title, department_id, fee=fee, license_no=license_no, staff_no=staff_no,
         )
-        cursor.execute(
-            "INSERT INTO doctors (staff_id, registration_fee, license_no) VALUES (%s, %s, %s)",
-            (cursor.lastrowid, fee, license_no),
-        )
-        return cursor.lastrowid
+        return doctor_id
 
 
 def update_doctor(doctor_id, name, title, department_id, *, fee=0, license_no=None):

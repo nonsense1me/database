@@ -5,11 +5,11 @@
 情况转成看得懂的提示。系统不提供删除，已有的排班和挂号记录始终能找到对应的医生和科室。
 """
 import mysql.connector
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+from flask import Blueprint, abort, flash, make_response, redirect, render_template, request, url_for
 from mysql.connector import errorcode
 
 from . import db
-from .auth import roles_required
+from .auth import disable_account, enable_account, open_pending_account, reissue_account_credential, roles_required
 from .forms import csrf_token, read_fee, require_csrf
 
 bp = Blueprint("catalog", __name__)
@@ -23,6 +23,7 @@ DEPARTMENT_STATUSES = {"active": "启用", "inactive": "停用"}
 NAME_MAX_LENGTH = 60  # departments.name、doctors.name、doctors.title 都是 VARCHAR(60)
 MAX_ID = 4_294_967_295
 COMMON_TITLES = ("主任医师", "副主任医师", "主治医师", "住院医师")
+ACCOUNT_STATUSES = {None: "未开通", "pending_activation": "待激活", "active": "已启用", "disabled": "已停用"}
 # MySQL 对权限较小的账号返回通用的 1216，否则返回 1452；都表示外键指向的行不存在。
 MISSING_PARENT_ROW = (errorcode.ER_NO_REFERENCED_ROW, errorcode.ER_NO_REFERENCED_ROW_2)
 
@@ -140,6 +141,7 @@ def list_doctors():
         doctors=db.list_doctors(department_id, keyword or None),
         department_id=department_id,
         keyword=keyword,
+        account_statuses=ACCOUNT_STATUSES,
     )
 
 
@@ -152,22 +154,97 @@ def new_doctor():
     require_csrf("表单已失效，请返回上一页刷新后重试。")
 
     values, errors = parse_doctor_form(request.form)
+    opening = request.form.get("action") == "open"
+    if ("staff_no" in request.form and not 1 <= len(values["staff_no"]) <= 32
+            or values["staff_no"].upper().startswith("LEGACY-")):
+        errors["staff_no"] = "请填写最多 32 字符的非保留工号。"
+    if opening:
+        if not values["staff_no"]:
+            errors["staff_no"] = "开通账号时请填写工号。"
+        if not values["license_no"]:
+            errors["license_no"] = "开通账号时请填写执业证号。"
+        if not 1 <= len(values["username"]) <= 60:
+            errors["username"] = "账号名必填，最多 60 字符。"
     if errors:
         return render_doctor_form(None, values, errors, 400)
     try:
-        db.create_doctor(
-            values["name"], values["title"], values["department_id"],
-            fee=values["registration_fee"], license_no=values["license_no"] or None,
-        )
+        arguments = values["name"], values["title"], values["department_id"]
+        options = {"fee": values["registration_fee"], "license_no": values["license_no"] or None,
+                   "staff_no": values["staff_no"] or None}
+        if opening:
+            with db.transaction() as cursor:
+                doctor_id, staff_id = db.insert_doctor(cursor, *arguments, **options)
+                _, credential = open_pending_account(cursor, values["username"], "doctor", staff_id=staff_id)
+            return credential_response(doctor_id, credential, "activate")
+        db.create_doctor(*arguments, **options)
     except mysql.connector.IntegrityError as exc:
         if exc.errno == errorcode.ER_DUP_ENTRY:
-            return render_doctor_form(None, values, {"license_no": "执业证号已存在。"}, 409)
+            return render_doctor_form(None, values, {"license_no": "工号、执业证号或账号名已存在。"}, 409)
         if exc.errno not in MISSING_PARENT_ROW:
             raise
         return render_doctor_form(None, values, unknown_department(), 400)
 
     flash("医生“{}”已添加。".format(values["name"]))
     return redirect(url_for("catalog.list_doctors"), code=303)
+
+
+def credential_response(doctor_id, credential, kind):
+    response = make_response(render_template("catalog/doctor_credential.html", doctor_id=doctor_id,
+                                             credential=credential, kind=kind))
+    response.cache_control.no_store = True
+    return response
+
+
+@bp.post("/doctors/<int(min=1,max=4294967295):doctor_id>/account")
+def manage_doctor_account(doctor_id):
+    require_csrf("表单已失效，请刷新后重试。")
+    action = request.form.get("action")
+    if action not in {"open", "disable", "enable", "activate", "reset"}:
+        abort(400)
+    username = request.form.get("username", "").strip()
+    if action == "open" and not 1 <= len(username) <= 60:
+        return render_error("账号名必填，最多 60 字符。", 400)
+    credential = None
+    try:
+        with db.transaction() as cursor:
+            cursor.execute("""
+                SELECT st.id, st.status FROM staff AS st
+                WHERE st.id = (SELECT staff_id FROM doctors WHERE id = %s) FOR UPDATE
+            """, (doctor_id,))
+            staff = cursor.fetchone()
+            if staff is None:
+                return render_error("医生不存在。", 404)
+            cursor.execute("SELECT id, role FROM sys_accounts WHERE staff_id = %s FOR UPDATE", (staff["id"],))
+            account = cursor.fetchone()
+            if account and account["role"] != "doctor":
+                return render_error("该职工已绑定其他角色的账号。", 409)
+            if staff["status"] == "departed" and action != "disable":
+                return render_error("离职医生须先在职工管理恢复任职状态。", 409)
+            if action == "open":
+                if account:
+                    return render_error("该医生已开通账号。", 409)
+                cursor.execute("SELECT license_no FROM doctors WHERE id = %s", (doctor_id,))
+                if not cursor.fetchone()["license_no"]:
+                    return render_error("请先在医生档案中补填执业证号。", 409)
+                _, credential = open_pending_account(cursor, username, "doctor", staff_id=staff["id"])
+            elif account is None:
+                return render_error("请先开通医生账号。", 409)
+            elif action in {"enable", "disable"}:
+                change_status = enable_account if action == "enable" else disable_account
+                if not change_status(cursor, account["id"]):
+                    return render_error("当前账号状态无需执行该操作。", 409)
+            else:
+                credential = reissue_account_credential(cursor, account["id"], action)
+                if credential is None:
+                    return render_error("当前账号状态无法签发该凭据。", 409)
+    except mysql.connector.IntegrityError as error:
+        if error.errno != errorcode.ER_DUP_ENTRY:
+            raise
+        return render_error("账号名已存在或该医生已开通账号。", 409)
+    if credential:
+        return credential_response(doctor_id, credential, "reset" if action == "reset" else "activate")
+    flash("医生账号状态已更新。")
+    return redirect(url_for("catalog.edit_doctor", doctor_id=doctor_id), code=303)
 
 
 @bp.route("/doctors/<int:doctor_id>/edit", methods=["GET", "POST"])
@@ -214,6 +291,8 @@ def parse_doctor_form(form):
         "department_id": read_id(form, "department_id"),
         "license_no": form.get("license_no", "").strip(),
         "registration_fee": read_fee(form),
+        "staff_no": form.get("staff_no", "").strip(),
+        "username": form.get("username", "").strip(),
     }
     errors = {}
     for field, label in (("name", "医生姓名"), ("title", "职称")):
@@ -244,6 +323,7 @@ def render_doctor_form(doctor, values, errors=None, status=200):
             titles=COMMON_TITLES,
             csrf_token=csrf_token(),
             max_length=NAME_MAX_LENGTH,
+            account_statuses=ACCOUNT_STATUSES,
         ),
         status,
     )

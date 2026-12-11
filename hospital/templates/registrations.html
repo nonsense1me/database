@@ -4,6 +4,9 @@
 {% block content %}
 <div class="page-heading"><h1>{{ page_title }}</h1>{% if patient_view %}<p>如需退号，请联系挂号窗口。</p>{% endif %}</div>
 {% for message in get_flashed_messages() %}<p class="notice notice-success" role="status">{{ message }}</p>{% endfor %}
+{% for notice in suspension_notices %}
+    <p class="notice" role="status">停诊通知 · 挂号 {{ notice.registration_id }}（{{ notice.cancelled_visit_date }} {{ time_slot_labels[notice.cancelled_time_slot] }}）已取消。原因：{{ notice.cancel_reason }}</p>
+{% endfor %}
 <section class="panel booking-panel">
     <form class="filter-form" method="get">
         <label>状态

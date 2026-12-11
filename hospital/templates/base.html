@@ -23,6 +23,7 @@
                 <a href="{{ url_for('catalog.list_doctors') }}">医生管理</a>
                 <a href="{{ url_for('staff.directory') }}" {% if request.blueprint == 'staff' %}aria-current="page"{% endif %}>职工管理</a>
                 <a href="{{ url_for('schedules.directory') }}" {% if request.blueprint == 'schedules' %}aria-current="page"{% endif %}>排班管理</a>
+                <a href="{{ url_for('patient_admin.frozen') }}" {% if request.blueprint == 'patient_admin' %}aria-current="page"{% endif %}>预约解封</a>
                 {% elif g.account.role == 'registrar' %}
                 <a href="{{ url_for('index') }}" {% if request.endpoint == 'index' %}aria-current="page"{% endif %}>预约挂号</a>
                 <a href="{{ url_for('patients.directory') }}" {% if request.blueprint == 'patients' %}aria-current="page"{% endif %}>患者管理</a>
