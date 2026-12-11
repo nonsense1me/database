@@ -27,6 +27,7 @@ def create_app():
     )
     app.teardown_appcontext(db.close_db)
     app.cli.add_command(db.init_db_command)
+    app.cli.add_command(db.settle_no_show_command)
     app.cli.add_command(auth.create_account)
     app.register_blueprint(auth.bp)
     app.register_blueprint(portal.bp)
@@ -84,6 +85,12 @@ def create_app():
             return render_booking_page(form, error="待核验患者最多保留一笔未就诊预约，请到挂号窗口核验。"), 409
         except db.ScheduleUnavailable:
             return render_booking_page(form, error="该排班已约满、已过期或不存在，请重新选择。"), 409
+        except db.BookingWindowClosed as error:
+            return render_booking_page(form, error=str(error)), 409
+        except db.BookingLimitExceeded as error:
+            return render_booking_page(form, error=error.message), 429
+        except db.InvalidTransition as error:
+            return render_booking_page(form, error=error.message), 409
         except mysql.connector.IntegrityError as error:
             if error.errno == errorcode.ER_DUP_ENTRY:
                 return render_booking_page(form, error="该患者已经预约过这个排班。"), 409

@@ -12,6 +12,7 @@ Every run consumes one slot from the doctor's schedule.
 import os
 import re
 import sys
+import uuid
 
 import mysql.connector
 
@@ -39,6 +40,20 @@ def one(conn, sql, args=()):
         return cursor.fetchone()
 
 
+def ensure_free_patients(conn, schedule_id, count):
+    """每次运行都新建患者，保证冒烟不受历史挂号与限号影响。"""
+    ids = []
+    with conn.cursor(dictionary=True) as cursor:
+        for index in range(count):
+            identity = "DEMOSMK" + uuid.uuid4().hex[:9].upper()
+            cursor.execute(
+                "INSERT INTO patients (name, identity_number) VALUES (%s, %s)",
+                ("冒烟患者%d" % (index + 1), identity),
+            )
+            ids.append(cursor.lastrowid)
+    return ids
+
+
 def main():
     registrar = Session().login("registrar")
     session = Session().login("doctor")
@@ -54,7 +69,7 @@ def main():
         JOIN sys_accounts AS a ON a.staff_id = st.id AND a.username = %s
         JOIN departments AS dept ON dept.id = s.department_id
         WHERE dept.status = 'active' AND st.department_id = s.department_id
-          AND s.visit_date >= CURRENT_DATE AND s.remaining_slots > 0
+          AND TIMESTAMP(s.visit_date, CASE s.time_slot WHEN 'PM' THEN '13:00:00' ELSE '08:00:00' END) > NOW() + INTERVAL 120 MINUTE AND s.remaining_slots > 0
         ORDER BY s.visit_date, s.id
         LIMIT 1
         """,
@@ -63,18 +78,8 @@ def main():
     if slot is None:
         sys.exit("no bookable schedule; run flask --app hospital init-db --seed first")
 
-    patient = one(
-        conn,
-        """
-        SELECT p.id, p.name FROM patients AS p
-        WHERE NOT EXISTS (
-            SELECT 1 FROM registrations AS r
-            WHERE r.patient_id = p.id AND r.schedule_id = %s AND r.active_booking_flag = 1
-        )
-        ORDER BY p.id LIMIT 1
-        """,
-        (slot["id"],),
-    )
+    patient_id = ensure_free_patients(conn, slot["id"], 1)[0]
+    patient = {"id": patient_id, "name": "冒烟患者"}
     if patient is None:
         sys.exit("every patient already booked that schedule; reseed the demo data")
 

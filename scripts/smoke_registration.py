@@ -4,6 +4,7 @@ Run against a seeded test database and a running app. Use the registrar
 credentials in SMOKE_REGISTRAR_USERNAME and SMOKE_REGISTRAR_PASSWORD.
 """
 import os
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
@@ -20,7 +21,8 @@ def find_slot(cursor, comparison, minimum):
         JOIN doctors AS d ON d.id = s.doctor_id
         JOIN staff AS st ON st.id = d.staff_id
         JOIN departments AS dept ON dept.id = s.department_id
-        WHERE s.visit_date >= CURRENT_DATE AND s.remaining_slots {comparison} %s
+        WHERE s.status = 'open'
+          AND TIMESTAMP(s.visit_date, CASE s.time_slot WHEN 'PM' THEN '13:00:00' ELSE '08:00:00' END) > NOW() + INTERVAL 120 MINUTE AND s.remaining_slots {comparison} %s
           AND d.can_schedule AND st.status = 'active' AND st.staff_category = 'doctor'
           AND st.employment_type NOT IN ('resident', 'intern')
           AND dept.status = 'active' AND st.department_id = s.department_id
@@ -34,13 +36,20 @@ def find_slot(cursor, comparison, minimum):
     )
     slot = cursor.fetchone()
     assert slot, f"No schedule with remaining slots {comparison} {minimum} and two free patients"
-    cursor.execute("""
-        SELECT p.id FROM patients AS p WHERE NOT EXISTS (
-            SELECT 1 FROM registrations AS r
-            WHERE r.schedule_id = %s AND r.patient_id = p.id AND r.active_booking_flag = 1
-        ) ORDER BY p.id LIMIT 2
-    """, (slot["id"],))
-    return slot, [p["id"] for p in cursor.fetchall()]
+    return slot, ensure_free_patients(cursor, slot["id"], 2)
+
+
+def ensure_free_patients(cursor, schedule_id, count):
+    """每次运行都新建患者，保证冒烟不受历史挂号与限号影响。"""
+    ids = []
+    for index in range(count):
+        identity = "DEMOSMK" + uuid.uuid4().hex[:9].upper()
+        cursor.execute(
+            "INSERT INTO patients (name, identity_number) VALUES (%s, %s)",
+            ("冒烟患者%d" % (index + 1), identity),
+        )
+        ids.append(cursor.lastrowid)
+    return ids
 
 
 def remaining(cursor, schedule_id):
@@ -87,7 +96,7 @@ def main():
         def cancel(session):
             csrf = session.csrf_token("/registrations")
             barrier.wait(timeout=15)
-            return session.post(cancel_path, {"csrf_token": csrf})[0]
+            return session.post(cancel_path, {"csrf_token": csrf, "reason": "冒烟测试退号"})[0]
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             assert sorted(pool.map(cancel, (registrar, other))) == [303, 409]
@@ -103,7 +112,10 @@ def main():
         })
         assert status == 409 and "已约满" in body
         assert remaining(cursor, last["id"]) == 0
-        status, _ = registrar.post(f"/registrations/{registration_id}/cancel", {"csrf_token": token})
+        status, _ = registrar.post(
+            f"/registrations/{registration_id}/cancel",
+            {"csrf_token": token, "reason": "冒烟测试退号"},
+        )
         assert status == 303 and remaining(cursor, last["id"]) == 1
         print("Oversell rejection passed")
 

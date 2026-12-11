@@ -1,0 +1,74 @@
+{
+  "generated_at": "2026-12-09T21:54:02",
+  "cases": {
+    "counter_without_reason": {
+      "ok": false,
+      "code": "REASON_REQUIRED",
+      "expected": {
+        "ok": false,
+        "code": "REASON_REQUIRED"
+      },
+      "passed": true
+    },
+    "counter_with_reason": {
+      "ok": true,
+      "result": null,
+      "expected": {
+        "ok": true
+      },
+      "passed": true
+    },
+    "same_day_online": {
+      "ok": false,
+      "code": "SAME_DAY_ONLINE",
+      "expected": {
+        "ok": false,
+        "code": "SAME_DAY_ONLINE"
+      },
+      "passed": true
+    },
+    "same_day_counter": {
+      "ok": true,
+      "result": null,
+      "expected": {
+        "ok": true
+      },
+      "passed": true
+    },
+    "online_within_two_hours": {
+      "ok": false,
+      "code": "REFUND_DEADLINE_PASSED",
+      "expected": {
+        "ok": false,
+        "code": "REFUND_DEADLINE_PASSED"
+      },
+      "passed": true
+    },
+    "online_before_deadline": {
+      "ok": false,
+      "code": "SAME_DAY_ONLINE",
+      "expected": {
+        "ok": false,
+        "code": "SAME_DAY_ONLINE"
+      },
+      "passed": true
+    },
+    "suspended_not_counted": {
+      "ok": true,
+      "result": 224,
+      "expected": {
+        "ok": true
+      },
+      "passed": true
+    },
+    "rebook_after_cancel": {
+      "ok": true,
+      "result": 226,
+      "expected": {
+        "ok": true
+      },
+      "passed": true
+    }
+  },
+  "passed": true
+}

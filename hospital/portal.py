@@ -1,9 +1,10 @@
 """Patient-only views scoped to the account's attached patient record."""
 
-from flask import Blueprint, g, render_template, request
+from flask import Blueprint, flash, g, redirect, render_template, request, url_for
 
 from . import db
 from .auth import roles_required
+from .forms import require_csrf
 from .registrations import STATUSES
 
 
@@ -37,3 +38,26 @@ def record(registration_id):
         if medical_record is not None:
             return render_template("patient_record.html", registration=registration, record=medical_record)
     return render_template("error.html", message="未找到可查看的病历。"), 404
+
+
+@bp.post("/registrations/<int(min=1,max=4294967295):registration_id>/cancel")
+def cancel(registration_id):
+    require_csrf("退号表单已失效，请刷新页面后重试。")
+    try:
+        db.cancel_registration(
+            registration_id,
+            actor_id=g.account["id"],
+            channel="online",
+            patient_id=g.account["patient_id"],
+        )
+    except db.RegistrationNotFound:
+        return render_template("error.html", message="挂号单不存在。"), 404
+    except db.InvalidTransition as error:
+        return render_template("error.html", message=error.message), 409
+    except db.RegistrationClosed:
+        return render_template("error.html", message="该挂号已退号、已就诊或已有病历。"), 409
+    except db.SlotLimitExceeded:
+        return render_template("error.html", message="余号已达上限，请联系排班管理员。"), 409
+
+    flash(f"挂号单 {registration_id} 已退号，号源已释放。")
+    return redirect(url_for("portal.registrations"), code=303)

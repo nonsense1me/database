@@ -21,7 +21,8 @@ def test_double_cancellation_restores_once_and_preserves_fee(app, client, admin_
         assert "¥25.00" in worker.get("/registrations").text
         barrier.wait(timeout=10)
         return worker.post(
-            f"/registrations/{appointment}/cancel", data={"csrf_token": csrf_token(worker)},
+            f"/registrations/{appointment}/cancel",
+            data={"csrf_token": csrf_token(worker), "reason": "窗口代退（并发用例）"},
         ).status_code
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -34,7 +35,10 @@ def test_double_cancellation_restores_once_and_preserves_fee(app, client, admin_
     assert client.post("/registrations", data=form).status_code == 303
     assert scalar(seed, "SELECT actual_fee FROM registrations WHERE status = 'booked'") == Decimal("60.00")
     rebooked = scalar(seed, "SELECT id FROM registrations WHERE status = 'booked'")
-    assert client.post(f"/registrations/{rebooked}/cancel", data={"csrf_token": csrf_token(client)}).status_code == 303
+    assert client.post(
+        f"/registrations/{rebooked}/cancel",
+        data={"csrf_token": csrf_token(client), "reason": "改期"},
+    ).status_code == 303
 
     admin_client.get("/schedules/1/edit")
     assert admin_client.post("/schedules/1/edit", data={
