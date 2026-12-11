@@ -14,6 +14,11 @@ if re.fullmatch(r"[A-Za-z0-9_]+_test", TEST_DATABASE) is None:
     raise ValueError("TEST_MYSQL_DATABASE 必须是名称以 _test 结尾的独立测试库。")
 
 TABLES_IN_DELETE_ORDER = (
+    "patient_notifications",
+    "registration_events",
+    "medical_record_revisions",
+    "account_tokens",
+    "audit_logs",
     "medical_records",
     "registrations",
     "schedules",
@@ -162,6 +167,7 @@ def use_account(client, username):
     """Authenticate the test session using a fixture account."""
     with client.session_transaction() as session:
         session["account_id"] = ACCOUNT_IDS[username]
+        session["session_version"] = 1
     return client
 
 

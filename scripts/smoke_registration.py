@@ -27,7 +27,8 @@ def find_slot(cursor, comparison, minimum):
           AND st.employment_type NOT IN ('resident', 'intern')
           AND dept.status = 'active' AND st.department_id = s.department_id
           AND (SELECT COUNT(*) FROM patients AS p WHERE NOT EXISTS (
-            SELECT 1 FROM registrations AS r WHERE r.schedule_id = s.id AND r.effective_patient_id = p.id
+            SELECT 1 FROM registrations AS r
+            WHERE r.schedule_id = s.id AND r.patient_id = p.id AND r.active_booking_flag = 1
           )) >= 2
         ORDER BY s.visit_date, s.id LIMIT 1
         """,
@@ -61,7 +62,7 @@ def book(session, cursor, slot, patient):
     status, _ = session.post("/registrations", {"csrf_token": token, "schedule": slot["id"], "patient_id": patient})
     assert status == 303, f"Booking returned HTTP {status}"
     cursor.execute(
-        "SELECT id, actual_fee FROM registrations WHERE schedule_id = %s AND effective_patient_id = %s",
+        "SELECT id, actual_fee FROM registrations WHERE schedule_id = %s AND patient_id = %s AND active_booking_flag = 1",
         (slot["id"], patient),
     )
     registration = cursor.fetchone()

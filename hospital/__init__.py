@@ -1,3 +1,4 @@
+import json
 import os
 import secrets
 
@@ -15,6 +16,7 @@ def create_app():
     app = Flask(__name__)
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("FLASK_SECRET_KEY") or secrets.token_hex(32),
+        HOSPITAL_RULES=json.loads(os.environ.get("FLASK_HOSPITAL_RULES", "{}")),
         MYSQL={
             "host": os.environ.get("MYSQL_HOST", "127.0.0.1"),
             "port": int(os.environ.get("MYSQL_PORT", "3306")),

@@ -94,7 +94,7 @@ def main():
         sys.exit("booking failed with HTTP {}".format(status))
     registration = one(
         conn,
-        "SELECT id FROM registrations WHERE schedule_id = %s AND effective_patient_id = %s",
+        "SELECT id FROM registrations WHERE schedule_id = %s AND patient_id = %s AND active_booking_flag = 1",
         (slot["id"], patient["id"]),
     )
     registration_id = registration["id"]

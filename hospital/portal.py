@@ -27,7 +27,7 @@ def registrations():
 def record(registration_id):
     registration = db.get_registration(registration_id, patient_id=g.account["patient_id"])
     if registration is not None and registration["status"] == "completed":
-        medical_record = db.get_medical_record(registration_id)
+        medical_record = db.get_medical_record(registration_id, confirmed_only=True)
         if medical_record is not None:
             return render_template("patient_record.html", registration=registration, record=medical_record)
     return render_template("error.html", message="未找到可查看的病历。"), 404
