@@ -12,6 +12,16 @@ bp = Blueprint("schedules", __name__, url_prefix="/schedules")
 bp.before_request(roles_required("admin")(lambda: None))
 TIME_SLOTS = {"AM": "上午", "PM": "下午", "FULL": "全天"}
 NEW_TIME_SLOTS = {"AM", "PM"}
+BOOKING_STATUS_LABELS = {
+    "available": "可预约",
+    "waiting": "待放号",
+    "deadline": "已停挂",
+    "sold_out": "已约满",
+    "past": "已过期",
+    "suspended": "已停诊",
+    "closed": "已关闭",
+    "unavailable": "医生或科室不可预约",
+}
 SCHEDULE_PATH = "/<int(min=1,max=4294967295):schedule_id>"
 EXPIRED_FORM = "排班表单已失效，请刷新页面后重试。"
 INVALID_DETAILS = "请选择医生、有效的出诊日期和时段。"
@@ -106,6 +116,7 @@ def render_directory(*, doctor_id=None, visit_date=None, draft=None, error=None)
         filter_doctors=db.list_schedule_doctors(include_inactive=True),
         filter_doctor=doctor_id,
         filter_date=visit_date,
+        booking_status_labels=BOOKING_STATUS_LABELS,
         draft=draft,
         error=error,
         max_slots=db.MAX_REMAINING_SLOTS,
@@ -117,6 +128,7 @@ def render_edit(schedule, *, draft=None, error=None):
     return render_template(
         "schedules/edit.html",
         schedule=schedule,
+        booking_status_labels=BOOKING_STATUS_LABELS,
         doctors=db.list_schedule_doctors(),
         draft=schedule_draft(schedule) if draft is None else draft,
         error=error,

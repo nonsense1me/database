@@ -180,22 +180,41 @@ ACTIVE_DOCTOR = """
     AND d.can_schedule = TRUE
 """
 
+# Schedule forms store Beijing wall time in DATETIME fields. Use the same
+# business clock under any MySQL session time zone, without changing audit time.
+BOOKING_NOW = "DATE_ADD(UTC_TIMESTAMP(), INTERVAL 8 HOUR)"
+SCHEDULE_VISIT_CURRENT = f"s.visit_date >= DATE({BOOKING_NOW})"
+SCHEDULE_RELEASED = f"(s.release_time IS NULL OR s.release_time <= {BOOKING_NOW})"
+SCHEDULE_BEFORE_DEADLINE = f"(s.booking_deadline IS NULL OR s.booking_deadline > {BOOKING_NOW})"
+SCHEDULE_WINDOW_OPEN = f"{SCHEDULE_VISIT_CURRENT} AND {SCHEDULE_RELEASED} AND {SCHEDULE_BEFORE_DEADLINE}"
+SCHEDULE_DOCTOR_ELIGIBLE = f"({ACTIVE_DOCTOR} AND dept.status = 'active' AND dept.id = st.department_id)"
+SCHEDULE_BOOKING_STATUS = f"""
+    CASE
+        WHEN s.status = 'suspended' THEN 'suspended'
+        WHEN s.status <> 'open' THEN 'closed'
+        WHEN NOT ({SCHEDULE_VISIT_CURRENT}) THEN 'past'
+        WHEN NOT {SCHEDULE_DOCTOR_ELIGIBLE} THEN 'unavailable'
+        WHEN NOT {SCHEDULE_BEFORE_DEADLINE} THEN 'deadline'
+        WHEN NOT {SCHEDULE_RELEASED} THEN 'waiting'
+        WHEN s.remaining_slots = 0 THEN 'sold_out'
+        ELSE 'available'
+    END AS booking_status
+"""
+
 
 def list_schedules(department_id, doctor_id, *, visit_date=None, include_past=False):
+    booking_status_column = f", {SCHEDULE_BOOKING_STATUS}" if include_past else ""
     return fetch_all(
         f"""
         SELECT s.id, s.id AS schedule_id, s.visit_date, s.time_slot, s.remaining_slots,
                s.doctor_id, st.name AS doctor_name, st.title,
                COALESCE(s.registration_fee, d.registration_fee) AS registration_fee,
-               dept.id AS department_id, dept.name AS department_name
+               dept.id AS department_id, dept.name AS department_name{booking_status_column}
         FROM schedules AS s
         JOIN doctors AS d ON d.id = s.doctor_id
         JOIN staff AS st ON st.id = d.staff_id
         JOIN departments AS dept ON dept.id = s.department_id
-        WHERE (%s OR (s.visit_date >= CURRENT_DATE AND s.status = 'open' AND {ACTIVE_DOCTOR}
-                     AND dept.status = 'active' AND dept.id = st.department_id
-                     AND (s.release_time IS NULL OR s.release_time <= CURRENT_TIMESTAMP)
-                     AND (s.booking_deadline IS NULL OR s.booking_deadline > CURRENT_TIMESTAMP)))
+        WHERE (%s OR (s.status = 'open' AND {SCHEDULE_DOCTOR_ELIGIBLE} AND {SCHEDULE_WINDOW_OPEN}))
           AND (%s IS NULL OR dept.id = %s)
           AND (%s IS NULL OR d.id = %s)
           AND (%s IS NULL OR s.visit_date = %s)
@@ -222,14 +241,16 @@ def list_schedule_doctors(department_id=None, *, include_inactive=False):
 
 def get_schedule(schedule_id):
     return fetch_one(
-        """
+        f"""
         SELECT s.*,
                st.name AS doctor_name,
+               {SCHEDULE_BOOKING_STATUS},
                EXISTS (SELECT 1 FROM registrations AS r
                        WHERE r.schedule_id = s.id AND (r.status <> 'cancelled' OR NOT r.slot_released)) AS has_registrations
         FROM schedules AS s
         JOIN doctors AS d ON d.id = s.doctor_id
         JOIN staff AS st ON st.id = d.staff_id
+        JOIN departments AS dept ON dept.id = s.department_id
         WHERE s.id = %s
         """,
         (schedule_id,),
@@ -419,11 +440,9 @@ def create_registration(patient_id, schedule_id, *, online=False):
             if len(cursor.fetchall()) >= limit:
                 raise UnverifiedPatientLimit
         cursor.execute(
-            """
-            UPDATE schedules SET remaining_slots = remaining_slots - 1
-            WHERE id = %s AND remaining_slots > 0 AND visit_date >= CURRENT_DATE
-              AND (release_time IS NULL OR release_time <= CURRENT_TIMESTAMP)
-              AND (booking_deadline IS NULL OR booking_deadline > CURRENT_TIMESTAMP)
+            f"""
+            UPDATE schedules AS s SET remaining_slots = remaining_slots - 1
+            WHERE s.id = %s AND s.remaining_slots > 0 AND {SCHEDULE_WINDOW_OPEN}
             """,
             (schedule_id,),
         )

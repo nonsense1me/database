@@ -18,6 +18,7 @@
         <h2 id="schedule-details-heading">排班信息</h2>
         <dl class="booking-summary">
             <div><dt>排班编号</dt><dd>{{ schedule.id }}</dd></div>
+            <div><dt>预约状态</dt><dd>{{ booking_status_labels[schedule.booking_status] }}</dd></div>
         </dl>
         {% if schedule.has_registrations %}
             <p class="muted">已有有效挂号或仍占号的停诊记录。医生、日期、时段、出诊时间和费用已锁定。</p>

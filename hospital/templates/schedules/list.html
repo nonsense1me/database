@@ -41,6 +41,7 @@
                         <th scope="col">出诊日期</th>
                         <th scope="col">医生</th>
                         <th scope="col">余号</th>
+                        <th scope="col">预约状态</th>
                         <th scope="col">操作</th>
                     </tr>
                 </thead>
@@ -52,6 +53,7 @@
                                 <div class="doctor">{{ schedule.doctor_name }} <span>{{ schedule.department_name }}</span></div>
                             </td>
                             <td>{{ schedule.remaining_slots }}</td>
+                            <td>{{ booking_status_labels[schedule.booking_status] }}</td>
                             <td>
                                 <a class="button button-secondary button-small"
                                    href="{{ url_for('schedules.edit', schedule_id=schedule.id) }}"

@@ -33,5 +33,6 @@
            value="{{ draft.registration_fee if draft.registration_fee is defined and draft.registration_fee is not none else '' }}"
            {% if schedule and schedule.has_registrations %}disabled{% endif %}>
 </label>
-<label>放号时间 <input class="text-field" type="datetime-local" name="release_time" step="1" value="{{ draft.release_time or '' }}"></label>
-<label>停挂时间 <input class="text-field" type="datetime-local" name="booking_deadline" step="1" value="{{ draft.booking_deadline or '' }}"></label>
+<label>放号时间（北京时间） <input class="text-field" type="datetime-local" name="release_time" step="1" value="{{ draft.release_time or '' }}"></label>
+<label>停挂时间（北京时间） <input class="text-field" type="datetime-local" name="booking_deadline" step="1" value="{{ draft.booking_deadline or '' }}"></label>
+<p class="muted">放号时间留空时，排班满足其他条件即可预约。停挂时间留空时，系统仍会过滤过期排班。</p>

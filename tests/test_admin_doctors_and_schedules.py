@@ -1,10 +1,12 @@
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+
+import pytest
 
 from helpers import TEST_PASSWORD, book, csrf_token, execute, row, scalar
 
-from hospital import auth
+from hospital import auth, db
 
 
 def post(browser, path, **fields):
@@ -29,6 +31,43 @@ def patient_browser(app, patient_id):
 def registrar_books(registrar, schedule_id, patient_id):
     assert registrar.get(f"/booking?schedule={schedule_id}").status_code == 200
     return post(registrar, "/registrations", schedule=schedule_id, patient_id=patient_id)
+
+
+@pytest.mark.parametrize("beijing_hour", [0, 16])
+def test_booking_window_uses_beijing_time_with_utc_database_sessions(app, admin_client, seed, beijing_hour):
+    beijing = timezone(timedelta(hours=8))
+    now = datetime(2031, 5, 2, beijing_hour, 40, tzinfo=beijing)
+    wall_clock = now.replace(tzinfo=None)
+    day = now.date()
+
+    @app.before_request
+    def use_fixed_utc_clock():
+        with db.get_db().cursor() as cursor:
+            cursor.execute("SET time_zone = '+00:00', timestamp = %s", (int(now.timestamp()),))
+
+    booking_windows = (
+        (1, day, wall_clock - timedelta(minutes=7), wall_clock + timedelta(hours=1), "可预约"),
+        (2, day + timedelta(days=1), wall_clock + timedelta(minutes=10), None, "待放号"),
+        (3, day, None, wall_clock, "已停挂"),
+        (4, day - timedelta(days=1), None, None, "已过期"),
+        (5, day, None, None, "已约满"),
+    )
+    for schedule_id, visit, release, cutoff, _label in booking_windows:
+        execute(seed, """
+            UPDATE schedules SET visit_date = %s, release_time = %s, booking_deadline = %s WHERE id = %s
+        """, (visit, release, cutoff, schedule_id))
+
+    browser = patient_browser(app, 1)
+    page = browser.get("/patient/booking?schedule=1")
+    assert page.status_code == 200 and "提交挂号" in page.text and "已约满" in page.text
+    assert page.text.count('class="schedule-row') == 2
+    for schedule_id in (2, 3, 4, 5):
+        assert post(browser, "/registrations", schedule=schedule_id).status_code == 409
+    assert post(browser, "/registrations", schedule=1).status_code == 303
+    assert scalar(seed, "SELECT remaining_slots FROM schedules WHERE id=1") == 2
+    for schedule_id, _visit, _release, _cutoff, label in booking_windows:
+        editor = admin_client.get(f"/schedules/{schedule_id}/edit")
+        assert f"<dt>预约状态</dt><dd>{label}</dd>" in editor.text
 
 
 def test_doctor_opening_rolls_back_on_duplicate_and_activation_has_two_sessions(app, admin_client, client, seed):
